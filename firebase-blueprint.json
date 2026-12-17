@@ -1,0 +1,558 @@
+{
+  "entities": {
+    "Game": {
+      "title": "Game",
+      "description": "A distinct market or game configuration (e.g., Kalyan, Milan) with isolated results and analysis.",
+      "type": "object",
+      "properties": {
+        "game_id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "inactive"]
+        },
+        "rules_type": {
+          "type": "string",
+          "enum": ["kalyan_standard", "custom"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "settings": {
+          "type": "object"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["game_id", "name", "status", "rules_type", "created_at", "updated_at"]
+    },
+    "GameResult": {
+      "title": "GameResult",
+      "description": "A single dated historical result for a specific game.",
+      "type": "object",
+      "properties": {
+        "result_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "game_id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "result_stage": {
+          "type": "string",
+          "enum": ["open_declared", "complete"]
+        },
+        "open_panna": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^\\d{3}$"
+        },
+        "open_number": {
+          "type": "integer"
+        },
+        "close_panna": {
+          "type": "string",
+          "maxLength": 3,
+          "pattern": "^(|\\d{3})$"
+        },
+        "close_number": {
+          "type": ["integer", "null"]
+        },
+        "jodi": {
+          "type": "string",
+          "maxLength": 2,
+          "pattern": "^(|\\d{2})$"
+        },
+        "open_panna_type": {
+          "type": "string",
+          "enum": ["Single", "Double", "Triple"]
+        },
+        "close_panna_type": {
+          "type": ["string", "null"],
+          "enum": ["Single", "Double", "Triple", null]
+        },
+        "open_panna_family": {
+          "type": "integer"
+        },
+        "close_panna_family": {
+          "type": ["integer", "null"]
+        },
+        "jodi_family": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "csv", "ocr"]
+        },
+        "created_by": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "result_id",
+        "game_id",
+        "date",
+        "open_panna",
+        "open_number",
+        "close_panna",
+        "close_number",
+        "jodi",
+        "open_panna_type",
+        "close_panna_type",
+        "open_panna_family",
+        "close_panna_family",
+        "jodi_family",
+        "source",
+        "created_by",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "PredictionRecord": {
+      "title": "PredictionRecord",
+      "description": "Saved next-result prediction snapshot and its immutable post-result evaluation.",
+      "type": "object",
+      "properties": {
+        "prediction_id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "game_id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "prediction_date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["method1", "method2", "combined"]
+        },
+        "prediction_stage": {
+          "type": "string",
+          "enum": ["main", "post_open"]
+        },
+        "declared_open_number": {
+          "type": ["integer", "null"]
+        },
+        "declared_open_panna": {
+          "type": "string",
+          "maxLength": 3
+        },
+        "analysis_period": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "last_record_date": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "records_used": {
+          "type": "integer"
+        },
+        "predicted_jodis": {
+          "type": "array"
+        },
+        "predicted_opens": {
+          "type": "array"
+        },
+        "predicted_closes": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "evaluated"]
+        },
+        "actual_result_date": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "actual_jodi": {
+          "type": "string",
+          "maxLength": 2
+        },
+        "actual_open": {
+          "type": "integer"
+        },
+        "actual_close": {
+          "type": "integer"
+        },
+        "performance": {
+          "type": "object"
+        },
+        "created_by": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "prediction_id",
+        "game_id",
+        "prediction_date",
+        "method",
+        "analysis_period",
+        "last_record_date",
+        "records_used",
+        "predicted_jodis",
+        "predicted_opens",
+        "predicted_closes",
+        "status",
+        "created_by",
+        "created_at"
+      ]
+    },
+    "ReferencePanna": {
+      "title": "ReferencePanna",
+      "description": "Canonical or admin-customized Panna to number mapping with discrepancy flag.",
+      "type": "object",
+      "properties": {
+        "panna": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 3,
+          "pattern": "^\\d{3}$"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Single", "Double", "Triple"]
+        },
+        "group": {
+          "type": "string",
+          "enum": ["main", "special"]
+        },
+        "digit_sum": {
+          "type": "integer"
+        },
+        "calculated_number": {
+          "type": "integer"
+        },
+        "has_discrepancy": {
+          "type": "boolean"
+        },
+        "discrepancy_note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "panna",
+        "number",
+        "category",
+        "group",
+        "digit_sum",
+        "calculated_number",
+        "has_discrepancy",
+        "updated_at"
+      ]
+    },
+    "ReferenceJodi": {
+      "title": "ReferenceJodi",
+      "description": "Jodi family classification and inverse/special relationship definition.",
+      "type": "object",
+      "properties": {
+        "jodi": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2,
+          "pattern": "^\\d{2}$"
+        },
+        "family": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "inverse_jodi": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2,
+          "pattern": "^\\d{2}$"
+        },
+        "related_families": {
+          "type": "array"
+        },
+        "special_notes": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["jodi", "family", "inverse_jodi", "related_families", "updated_at"]
+    },
+    "AnalysisSettings": {
+      "title": "AnalysisSettings",
+      "description": "Per-game configuration for statistical windows and AI engine thresholds.",
+      "type": "object",
+      "properties": {
+        "game_id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "default_window": {
+          "type": "string",
+          "enum": ["all", "7", "15", "30", "60", "90"]
+        },
+        "min_records_for_ai": {
+          "type": "integer"
+        },
+        "ewma_alpha": {
+          "type": "number"
+        },
+        "markov_smoothing": {
+          "type": "number"
+        },
+        "updated_by": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "game_id",
+        "default_window",
+        "min_records_for_ai",
+        "ewma_alpha",
+        "markov_smoothing",
+        "updated_by",
+        "updated_at"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe user profile storing role and account status without PII.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "display_name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["user_id", "display_name", "role", "status", "created_at", "updated_at"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly isolated PII document for a user.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "updated_at"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Authoritative admin role lookup document keyed by user UID.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "granted_by": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["user_id", "granted_by", "created_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable admin audit log entry.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actor_name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "game_id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "record_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["user_id", "actor_name", "action", "record_id", "timestamp"]
+    },
+    "AppAccessConfig": {
+      "title": "AppAccessConfig",
+      "description": "Global platform configuration controlling Guest Mode availability.",
+      "type": "object",
+      "properties": {
+        "guest_mode_enabled": {
+          "type": "boolean"
+        },
+        "updated_by": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["guest_mode_enabled", "updated_by", "updated_at"]
+    }
+  },
+  "firestore": {
+    "/games/{gameId}": {
+      "schema": { "$ref": "#/entities/Game" },
+      "description": "Top-level game definitions."
+    },
+    "/games/{gameId}/results/{resultId}": {
+      "schema": { "$ref": "#/entities/GameResult" },
+      "description": "Isolated historical results for each game."
+    },
+    "/games/{gameId}/predictions/{predictionId}": {
+      "schema": { "$ref": "#/entities/PredictionRecord" },
+      "description": "Saved predictions and immutable evaluations per game."
+    },
+    "/reference_pannas/{pannaId}": {
+      "schema": { "$ref": "#/entities/ReferencePanna" },
+      "description": "Shared Panna reference mapping table."
+    },
+    "/reference_jodis/{jodiId}": {
+      "schema": { "$ref": "#/entities/ReferenceJodi" },
+      "description": "Shared Jodi family mapping table."
+    },
+    "/analysis_settings/{gameId}": {
+      "schema": { "$ref": "#/entities/AnalysisSettings" },
+      "description": "Per-game analysis configuration."
+    },
+    "/app_config/{docId}": {
+      "schema": { "$ref": "#/entities/AppAccessConfig" },
+      "description": "Admin-controlled global workspace access configuration (e.g., Guest Mode toggle)."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User role and status profile."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII for each user."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted admin lookup table."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin action audit trail."
+    }
+  }
+}

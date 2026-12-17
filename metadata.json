@@ -1,0 +1,8 @@
+{
+  "name": "Kalyan AI Chart Analyzer",
+  "description": "Multi-game historical chart management, statistical pattern analysis, backtesting, and forecasting platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

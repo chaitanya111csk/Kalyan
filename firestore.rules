@@ -1,0 +1,386 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'chaitanya111csk@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveMember() {
+      return isSignedIn() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
+    function isGuestModeEnabled() {
+      return !exists(/databases/$(database)/documents/app_config/access) ||
+        get(/databases/$(database)/documents/app_config/access).data.guest_mode_enabled == true;
+    }
+
+    // Guests (unauthenticated, when guest mode is enabled) and active signed-in users can read
+    // public game charts & admin predictions; suspended signed-in accounts are denied.
+    function canReadPublicGameData() {
+      return (request.auth == null && isGuestModeEnabled()) || isActiveMember();
+    }
+
+    function isValidGame(data, gameId) {
+      return data.keys().hasAll(['game_id', 'name', 'status', 'rules_type', 'settings', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['game_id', 'name', 'status', 'rules_type', 'description', 'settings', 'created_at', 'updated_at', 'created_ts', 'updated_ts']) &&
+        data.game_id == gameId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.status in ['active', 'inactive'] &&
+        data.rules_type in ['kalyan_standard', 'custom'] &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        data.settings is map &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidCompleteCloseFields(data) {
+      return data.close_panna is string && data.close_panna.size() == 3 && data.close_panna.matches('^\\d{3}$') &&
+        data.close_number is int && data.close_number >= 0 && data.close_number <= 9 &&
+        data.jodi is string && data.jodi.size() == 2 && data.jodi.matches('^\\d{2}$') &&
+        data.close_panna_type in ['Single', 'Double', 'Triple'] &&
+        data.close_panna_family is int && data.close_panna_family >= 0 && data.close_panna_family <= 9;
+    }
+
+    function isValidPendingCloseFields(data) {
+      return 'result_stage' in data &&
+        data.result_stage == 'open_declared' &&
+        data.close_panna == '' &&
+        data.close_number == null &&
+        data.jodi == '' &&
+        data.close_panna_type == null &&
+        data.close_panna_family == null &&
+        data.jodi_family == 'Pending Close';
+    }
+
+    function isValidGameResult(data, gameId) {
+      return data.keys().hasAll([
+          'result_id', 'game_id', 'date', 'open_panna', 'open_number',
+          'close_panna', 'close_number', 'jodi', 'open_panna_type',
+          'close_panna_type', 'open_panna_family', 'close_panna_family',
+          'jodi_family', 'source', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'result_id', 'game_id', 'date', 'result_stage', 'open_panna', 'open_number',
+          'close_panna', 'close_number', 'jodi', 'open_panna_type',
+          'close_panna_type', 'open_panna_family', 'close_panna_family',
+          'jodi_family', 'source', 'created_by', 'created_at', 'updated_at',
+          'created_ts', 'updated_ts'
+        ]) &&
+        isValidId(data.result_id) &&
+        data.game_id == gameId &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        (!('result_stage' in data) || data.result_stage in ['open_declared', 'complete']) &&
+        data.open_panna is string && data.open_panna.size() == 3 && data.open_panna.matches('^\\d{3}$') &&
+        data.open_number is int && data.open_number >= 0 && data.open_number <= 9 &&
+        data.open_panna_type in ['Single', 'Double', 'Triple'] &&
+        data.open_panna_family is int && data.open_panna_family >= 0 && data.open_panna_family <= 9 &&
+        (isValidCompleteCloseFields(data) || isValidPendingCloseFields(data)) &&
+        data.jodi_family is string && data.jodi_family.size() >= 1 && data.jodi_family.size() <= 40 &&
+        data.source in ['manual', 'csv', 'ocr'] &&
+        data.created_by is string && data.created_by.size() >= 1 && data.created_by.size() <= 128 &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidPrediction(data, gameId) {
+      return data.keys().hasAll([
+          'prediction_id', 'game_id', 'prediction_date', 'method',
+          'analysis_period', 'last_record_date', 'records_used',
+          'predicted_jodis', 'predicted_opens', 'predicted_closes',
+          'status', 'created_by', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'prediction_id', 'game_id', 'prediction_date', 'method',
+          'prediction_stage', 'declared_open_number', 'declared_open_panna',
+          'analysis_period', 'last_record_date', 'records_used',
+          'predicted_jodis', 'predicted_opens', 'predicted_closes',
+          'status', 'actual_result_date', 'actual_jodi', 'actual_open',
+          'actual_close', 'performance', 'created_by', 'created_at',
+          'created_ts', 'evaluated_ts'
+        ]) &&
+        isValidId(data.prediction_id) &&
+        data.game_id == gameId &&
+        data.prediction_date is string && data.prediction_date.size() == 10 && data.prediction_date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.method in ['method1', 'method2', 'combined'] &&
+        (!('prediction_stage' in data) || data.prediction_stage in ['main', 'post_open']) &&
+        (!('declared_open_number' in data) || data.declared_open_number == null || (data.declared_open_number is int && data.declared_open_number >= 0 && data.declared_open_number <= 9)) &&
+        (!('declared_open_panna' in data) || (data.declared_open_panna is string && data.declared_open_panna.size() <= 3)) &&
+        data.analysis_period is string && data.analysis_period.size() <= 40 &&
+        data.last_record_date is string && data.last_record_date.size() <= 10 &&
+        data.records_used is int && data.records_used >= 0 &&
+        data.predicted_jodis is list && data.predicted_jodis.size() <= 8 &&
+        data.predicted_opens is list && data.predicted_opens.size() <= 2 &&
+        data.predicted_closes is list && data.predicted_closes.size() <= 2 &&
+        data.status in ['pending', 'evaluated'] &&
+        data.created_by is string && data.created_by.size() <= 128 &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidReferencePanna(data, pannaId) {
+      return data.keys().hasAll([
+          'panna', 'number', 'category', 'group', 'digit_sum',
+          'calculated_number', 'has_discrepancy', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'panna', 'number', 'category', 'group', 'digit_sum',
+          'calculated_number', 'has_discrepancy', 'discrepancy_note',
+          'updated_at', 'updated_ts'
+        ]) &&
+        data.panna == pannaId &&
+        data.panna is string && data.panna.size() == 3 && data.panna.matches('^\\d{3}$') &&
+        data.number is int && data.number >= 0 && data.number <= 9 &&
+        data.category in ['Single', 'Double', 'Triple'] &&
+        data.group in ['main', 'special'] &&
+        data.digit_sum is int && data.digit_sum >= 0 && data.digit_sum <= 27 &&
+        data.calculated_number is int && data.calculated_number >= 0 && data.calculated_number <= 9 &&
+        data.has_discrepancy is bool &&
+        (!('discrepancy_note' in data) || (data.discrepancy_note is string && data.discrepancy_note.size() <= 200)) &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidReferenceJodi(data, jodiId) {
+      return data.keys().hasAll(['jodi', 'family', 'inverse_jodi', 'related_families', 'updated_at']) &&
+        data.keys().hasOnly(['jodi', 'family', 'inverse_jodi', 'related_families', 'special_notes', 'updated_at', 'updated_ts']) &&
+        data.jodi == jodiId &&
+        data.jodi is string && data.jodi.size() == 2 && data.jodi.matches('^\\d{2}$') &&
+        data.family is string && data.family.size() >= 1 && data.family.size() <= 40 &&
+        data.inverse_jodi is string && data.inverse_jodi.size() == 2 && data.inverse_jodi.matches('^\\d{2}$') &&
+        data.related_families is list && data.related_families.size() <= 12 &&
+        (!('special_notes' in data) || (data.special_notes is string && data.special_notes.size() <= 200)) &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidAnalysisSettings(data, gameId) {
+      return data.keys().hasAll([
+          'game_id', 'default_window', 'min_records_for_ai',
+          'ewma_alpha', 'markov_smoothing', 'updated_by', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'game_id', 'default_window', 'min_records_for_ai',
+          'ewma_alpha', 'markov_smoothing', 'updated_by', 'updated_at', 'updated_ts'
+        ]) &&
+        data.game_id == gameId &&
+        data.default_window in ['all', '7', '15', '30', '60', '90'] &&
+        data.min_records_for_ai is int && data.min_records_for_ai >= 5 && data.min_records_for_ai <= 100 &&
+        data.ewma_alpha is number && data.ewma_alpha >= 0.01 && data.ewma_alpha <= 0.9 &&
+        data.markov_smoothing is number && data.markov_smoothing >= 0.05 && data.markov_smoothing <= 10.0 &&
+        data.updated_by is string && data.updated_by.size() <= 128 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['user_id', 'display_name', 'role', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['user_id', 'display_name', 'role', 'status', 'created_at', 'updated_at', 'created_ts', 'updated_ts']) &&
+        data.user_id == uid &&
+        data.display_name is string && data.display_name.size() >= 1 && data.display_name.size() <= 80 &&
+        data.role in ['admin', 'user'] &&
+        data.status in ['active', 'suspended'] &&
+        data.created_at is string && data.created_at.size() <= 40 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['email', 'updated_at']) &&
+        data.keys().hasOnly(['email', 'updated_at', 'updated_ts']) &&
+        data.email is string && data.email.size() <= 160 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    function isValidAdminMarker(data, uid) {
+      return data.keys().hasAll(['user_id', 'granted_by', 'created_at']) &&
+        data.keys().hasOnly(['user_id', 'granted_by', 'created_at', 'created_ts']) &&
+        data.user_id == uid &&
+        data.granted_by is string && data.granted_by.size() <= 128 &&
+        data.created_at is string && data.created_at.size() <= 40;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['user_id', 'actor_name', 'action', 'record_id', 'timestamp']) &&
+        data.keys().hasOnly(['user_id', 'actor_name', 'action', 'game_id', 'record_id', 'details', 'timestamp', 'server_ts']) &&
+        data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128 &&
+        data.actor_name is string && data.actor_name.size() >= 1 && data.actor_name.size() <= 80 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        (!('game_id' in data) || (data.game_id is string && data.game_id.size() <= 64)) &&
+        data.record_id is string && data.record_id.size() >= 1 && data.record_id.size() <= 128 &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 500)) &&
+        data.timestamp is string && data.timestamp.size() <= 40;
+    }
+
+    function isValidAppAccessConfig(data) {
+      return data.keys().hasAll(['guest_mode_enabled', 'updated_by', 'updated_at']) &&
+        data.keys().hasOnly(['guest_mode_enabled', 'updated_by', 'updated_at', 'updated_ts']) &&
+        data.guest_mode_enabled is bool &&
+        data.updated_by is string && data.updated_by.size() <= 128 &&
+        data.updated_at is string && data.updated_at.size() <= 40;
+    }
+
+    // Games collection & subcollections (public read for charts/admin-saved predictions; admin-only writes)
+    match /games/{gameId} {
+      allow get: if isValidId(gameId) && canReadPublicGameData();
+      allow list: if canReadPublicGameData();
+      allow create: if isAdmin() && isValidId(gameId) && isValidGame(incoming(), gameId) && incoming().created_ts == request.time;
+      allow update: if isAdmin() && isValidId(gameId) && isValidGame(incoming(), gameId) &&
+        incoming().game_id == existing().game_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_ts == request.time;
+      allow delete: if false;
+
+      match /results/{resultId} {
+        allow get: if isValidId(gameId) && isValidId(resultId) && canReadPublicGameData();
+        allow list: if isValidId(gameId) && canReadPublicGameData();
+        allow create: if isAdmin() && isValidId(gameId) && isValidId(resultId) &&
+          exists(/databases/$(database)/documents/games/$(gameId)) &&
+          isValidGameResult(incoming(), gameId) &&
+          incoming().created_ts == request.time &&
+          incoming().updated_ts == request.time;
+        allow update: if isAdmin() && isValidId(gameId) && isValidId(resultId) &&
+          exists(/databases/$(database)/documents/games/$(gameId)) &&
+          isValidGameResult(incoming(), gameId) &&
+          incoming().game_id == existing().game_id &&
+          incoming().updated_ts == request.time;
+        allow delete: if isAdmin() && isValidId(gameId) && isValidId(resultId);
+      }
+
+      match /predictions/{predictionId} {
+        allow get: if isValidId(gameId) && isValidId(predictionId) && canReadPublicGameData();
+        allow list: if isValidId(gameId) && canReadPublicGameData();
+        // Admin-only saving & post-result evaluation; all users & guests can view
+        allow create: if isAdmin() && isValidId(gameId) && isValidId(predictionId) &&
+          exists(/databases/$(database)/documents/games/$(gameId)) &&
+          isValidPrediction(incoming(), gameId) &&
+          incoming().created_by == request.auth.uid &&
+          incoming().status == 'pending' &&
+          incoming().created_ts == request.time;
+        // Immutable once evaluated; only transition pending -> evaluated by admin
+        allow update: if isAdmin() && isValidId(gameId) && isValidId(predictionId) &&
+          isValidPrediction(incoming(), gameId) &&
+          existing().status == 'pending' &&
+          incoming().status == 'evaluated' &&
+          incoming().predicted_jodis == existing().predicted_jodis &&
+          incoming().predicted_opens == existing().predicted_opens &&
+          incoming().predicted_closes == existing().predicted_closes &&
+          incoming().prediction_date == existing().prediction_date &&
+          incoming().method == existing().method &&
+          incoming().created_by == existing().created_by &&
+          incoming().created_at == existing().created_at &&
+          incoming().evaluated_ts == request.time;
+        allow delete: if false;
+      }
+    }
+
+    match /reference_pannas/{pannaId} {
+      allow get: if isValidId(pannaId) && canReadPublicGameData();
+      allow list: if canReadPublicGameData();
+      allow create, update: if isAdmin() && isValidId(pannaId) && isValidReferencePanna(incoming(), pannaId) && incoming().updated_ts == request.time;
+      allow delete: if isAdmin() && isValidId(pannaId);
+    }
+
+    match /reference_jodis/{jodiId} {
+      allow get: if isValidId(jodiId) && canReadPublicGameData();
+      allow list: if canReadPublicGameData();
+      allow create, update: if isAdmin() && isValidId(jodiId) && isValidReferenceJodi(incoming(), jodiId) && incoming().updated_ts == request.time;
+      allow delete: if isAdmin() && isValidId(jodiId);
+    }
+
+    match /analysis_settings/{gameId} {
+      allow get: if isValidId(gameId) && canReadPublicGameData();
+      allow list: if canReadPublicGameData();
+      allow create, update: if isAdmin() && isValidId(gameId) && isValidAnalysisSettings(incoming(), gameId) && incoming().updated_ts == request.time;
+      allow delete: if false;
+    }
+
+    match /app_config/{docId} {
+      allow get: if docId == 'access';
+      allow list: if false;
+      allow create, update: if isAdmin() && docId == 'access' &&
+        isValidAppAccessConfig(incoming()) &&
+        incoming().updated_by == request.auth.uid &&
+        incoming().updated_ts == request.time;
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().user_id == request.auth.uid);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().status == 'active' &&
+        (
+          incoming().role == 'user' ||
+          (incoming().role == 'admin' && request.auth.token.email == 'chaitanya111csk@gmail.com')
+        ) &&
+        incoming().created_ts == request.time &&
+        incoming().updated_ts == request.time;
+      allow update: if isAdmin() && isValidId(userId) && isValidUserProfile(incoming(), userId) &&
+        incoming().user_id == existing().user_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_ts == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'updated_at', 'updated_ts']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow create, update: if isOwner(userId) && isValidId(userId) && docId == 'info' &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().updated_ts == request.time;
+        allow delete: if false;
+      }
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidAdminMarker(incoming(), userId) &&
+        incoming().created_ts == request.time &&
+        (
+          isAdmin() ||
+          (isOwner(userId) && request.auth.token.email == 'chaitanya111csk@gmail.com')
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidAuditLog(incoming()) &&
+        incoming().user_id == request.auth.uid &&
+        incoming().server_ts == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
