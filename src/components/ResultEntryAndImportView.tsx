@@ -4,21 +4,27 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  Edit3,
   FileSpreadsheet,
   Image as ImageIcon,
   PlusCircle,
+  RefreshCw,
+  RotateCcw,
   ScanText,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { auth } from '../lib/firebase';
-import { KALYAN_CHART_SEED } from '../lib/kalyanChartSeed';
 import {
   ParsedCsvImportRow,
   buildGameResultRecord,
   exportResultsToCsv,
   parseCsvOrTsvText,
 } from '../lib/csvUtils';
+import { getLocalIsoDate } from '../lib/dateUtils';
+import { formatAppError } from '../lib/errorUtils';
+import { auth } from '../lib/firebase';
+import { KALYAN_CHART_SEED } from '../lib/kalyanChartSeed';
 import {
   calculatePannaSum,
   classifyPanna,
@@ -42,11 +48,15 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
     customPannaMap,
     saveResult,
     saveBatchResults,
+    deleteResult,
+    resetResultToPendingOpen,
+    resetGameResults,
+    refreshGameData,
     loadUploadedKalyanChart,
   } = useApp();
 
-  // Manual Entry State
-  const [entryDate, setEntryDate] = useState(() => new Date().toISOString().slice(0, 10));
+  // Manual Entry State (local calendar date default)
+  const [entryDate, setEntryDate] = useState(() => getLocalIsoDate());
   const [entryStage, setEntryStage] = useState<'open_declared' | 'complete'>('complete');
   const [openPanna, setOpenPanna] = useState('');
   const [closePanna, setClosePanna] = useState('');
@@ -55,6 +65,15 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
   const [allowOverwrite, setAllowOverwrite] = useState(false);
   const [entryBusy, setEntryBusy] = useState(false);
   const [entryMsg, setEntryMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Quick Reset / Delete confirmation modals
+  const [confirmDeleteRow, setConfirmDeleteRow] = useState<GameResultRecord | null>(null);
+  const [confirmResetCloseRow, setConfirmResetCloseRow] = useState<GameResultRecord | null>(null);
+  const [showImportResetModal, setShowImportResetModal] = useState(false);
+  const [confirmClearArmed, setConfirmClearArmed] = useState(false);
+  const [importResetError, setImportResetError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [rowActionBusy, setRowActionBusy] = useState(false);
 
   // CSV Import State
   const [csvText, setCsvText] = useState('');
@@ -81,7 +100,7 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
         `Loaded ${count} mathematically verified records (2026-01-01 to 2026-12-16) into Kalyan and trained Statistical, AI Pattern, and Walk-Forward Backtest models.`
       );
     } catch (err) {
-      setOcrError(err instanceof Error ? err.message : 'Failed to load verified Kalyan chart');
+      setOcrError(formatAppError(err, 'Failed to load verified Kalyan chart'));
     } finally {
       setSeedBusy(false);
     }
@@ -92,6 +111,11 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
       results
         .filter((r) => r.result_stage === 'open_declared' || r.close_number === null)
         .sort((a, b) => b.date.localeCompare(a.date)),
+    [results]
+  );
+
+  const recentSavedResults = useMemo(
+    () => [...results].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8),
     [results]
   );
 
@@ -109,6 +133,109 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
     setEntryStage('complete');
     setAllowOverwrite(true);
     setEntryMsg(null);
+  };
+
+  const handleEditExistingRow = (row: GameResultRecord) => {
+    const isPending = row.result_stage === 'open_declared' || row.close_number === null;
+    setEntryDate(row.date);
+    setOpenPanna(row.open_panna);
+    setClosePanna(isPending ? '' : row.close_panna);
+    setSuppliedOpenDigit('');
+    setSuppliedCloseDigit('');
+    setEntryStage('complete');
+    setAllowOverwrite(true);
+    setEntryMsg(null);
+  };
+
+  const handleConfirmDeleteRow = async () => {
+    if (!confirmDeleteRow) return;
+    setRowActionBusy(true);
+    setEntryMsg(null);
+    try {
+      await deleteResult(confirmDeleteRow.result_id, confirmDeleteRow.game_id);
+      if (entryDate === confirmDeleteRow.date) {
+        setOpenPanna('');
+        setClosePanna('');
+        setAllowOverwrite(false);
+      }
+      setEntryMsg({
+        type: 'ok',
+        text: `Deleted result for ${confirmDeleteRow.date}. Charts and predictions refreshed.`,
+      });
+      setConfirmDeleteRow(null);
+    } catch (err) {
+      setEntryMsg({
+        type: 'err',
+        text: formatAppError(err, 'Failed to delete result'),
+      });
+    } finally {
+      setRowActionBusy(false);
+    }
+  };
+
+  const handleConfirmResetClose = async () => {
+    if (!confirmResetCloseRow) return;
+    setRowActionBusy(true);
+    setEntryMsg(null);
+    try {
+      await resetResultToPendingOpen(confirmResetCloseRow);
+      if (entryDate === confirmResetCloseRow.date) {
+        setClosePanna('');
+        setAllowOverwrite(true);
+      }
+      setEntryMsg({
+        type: 'ok',
+        text: `Reset Close for ${confirmResetCloseRow.date}. Open ${confirmResetCloseRow.open_panna} (${confirmResetCloseRow.open_number}) kept as Pending Close.`,
+      });
+      setConfirmResetCloseRow(null);
+    } catch (err) {
+      setEntryMsg({
+        type: 'err',
+        text: formatAppError(err, 'Failed to reset Close result'),
+      });
+    } finally {
+      setRowActionBusy(false);
+    }
+  };
+
+  const handleRefreshData = async () => {
+    setRefreshing(true);
+    try {
+      await refreshGameData(activeGameId);
+      setSeedMsg(
+        `Refreshed ${activeGame?.name || 'game'} historical records (${new Date().toLocaleTimeString()}).`
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleImportResetChart = async (resetMode: 'clear' | 'restore_kalyan_seed') => {
+    if (!activeGame) return;
+    if (resetMode === 'clear' && !confirmClearArmed) {
+      setConfirmClearArmed(true);
+      setImportResetError(null);
+      return;
+    }
+    setRowActionBusy(true);
+    setImportResetError(null);
+    setOcrError(null);
+    try {
+      const count = await resetGameResults(activeGame.game_id, resetMode);
+      setSeedMsg(
+        resetMode === 'restore_kalyan_seed'
+          ? `Restored verified ${count}-record Kalyan chart baseline.`
+          : `Cleared ${count} result(s) for ${activeGame.name}.`
+      );
+      setShowImportResetModal(false);
+      setConfirmClearArmed(false);
+    } catch (err) {
+      const msg = formatAppError(err, 'Failed to reset chart data');
+      setImportResetError(msg);
+      setOcrError(msg);
+    } finally {
+      setRowActionBusy(false);
+    }
   };
 
   const liveCalc = useMemo(() => {
@@ -186,7 +313,9 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
 
     const isCompletingPending =
       existingDateMatch?.result_stage === 'open_declared' || existingDateMatch?.close_number === null;
-    const effectiveOverwrite = Boolean(existingDateMatch && (allowOverwrite || (isCompletingPending && entryStage === 'complete')));
+    const effectiveOverwrite = Boolean(
+      existingDateMatch && (allowOverwrite || (isCompletingPending && entryStage === 'complete'))
+    );
 
     if (existingDateMatch && !effectiveOverwrite) {
       setEntryMsg({
@@ -216,7 +345,7 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
         text:
           record.result_stage === 'open_declared'
             ? `Saved First-Half Open (${record.date}): ${record.open_panna} (Open ${record.open_number}). Post-Open Close/Jodi prediction is ready; enter Close Panna later to complete the chart.`
-            : `Saved Complete Result (${record.date}): ${record.open_panna}-${record.jodi}-${record.close_panna}. Charts and analysis updated.`,
+            : `Saved Complete Result (${record.date}): ${record.open_panna}-${record.jodi}-${record.close_panna}. Prediction Workbench auto-reset for next draw.`,
       });
       setOpenPanna('');
       setClosePanna('');
@@ -226,7 +355,7 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
     } catch (err) {
       setEntryMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to save result',
+        text: formatAppError(err, 'Failed to save result'),
       });
     } finally {
       setEntryBusy(false);
@@ -267,7 +396,7 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
       setParsedCsv([]);
       setCsvText('');
     } catch (err) {
-      setImportMsg(err instanceof Error ? err.message : 'CSV import failed');
+      setImportMsg(formatAppError(err, 'CSV import failed'));
     } finally {
       setImportBusy(false);
     }
@@ -295,7 +424,7 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
       if (!resp.ok) throw new Error(data.error || 'OCR request failed');
       setOcrRows(data.rows || []);
     } catch (err) {
-      setOcrError(err instanceof Error ? err.message : 'OCR extraction failed');
+      setOcrError(formatAppError(err, 'OCR extraction failed'));
     } finally {
       setOcrLoading(false);
     }
@@ -321,7 +450,6 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
       prev.map((row) => {
         if (row.rowId !== rowId) return row;
         const next = { ...row, ...patch };
-        // Re-check math when admin edits
         const validO = isValidPannaString(next.open_panna);
         const validC = isValidPannaString(next.close_panna);
         const validD = /^\d{4}-\d{2}-\d{2}$/.test(next.date);
@@ -374,7 +502,7 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
       );
       setOcrRows([]);
     } catch (err) {
-      setOcrError(err instanceof Error ? err.message : 'Failed to save OCR records');
+      setOcrError(formatAppError(err, 'Failed to save OCR records'));
     } finally {
       setImportBusy(false);
     }
@@ -419,13 +547,23 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
                     </span>{' '}
                     · Close Pending
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectPendingOpen(row)}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-600 hover:bg-amber-700 text-white"
-                  >
-                    Enter Close Panna
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectPendingOpen(row)}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-md bg-amber-600 hover:bg-amber-700 text-white"
+                    >
+                      Enter Close Panna
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteRow(row)}
+                      className="p-1.5 text-xs rounded-md border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      title="Delete pending Open"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -508,17 +646,44 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
           </div>
 
           {existingDateMatch && (
-            <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+            <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 space-y-2.5">
               {existingDateMatch.result_stage === 'open_declared' || existingDateMatch.close_number === null ? (
-                <div className="flex items-center gap-2 font-semibold">
-                  <CheckCircle2 className="w-4 h-4 text-amber-600 shrink-0" />
-                  First Half Open Recorded ({existingDateMatch.open_panna} · Open {existingDateMatch.open_number}) — enter Close Panna below to complete {entryDate}.
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <CheckCircle2 className="w-4 h-4 text-amber-600 shrink-0" />
+                    First Half Open Recorded ({existingDateMatch.open_panna} · Open {existingDateMatch.open_number}) — enter Close Panna below to complete {entryDate}.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteRow(existingDateMatch)}
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  >
+                    Delete This Date
+                  </button>
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center gap-2 font-semibold">
-                    <AlertTriangle className="w-4 h-4 text-amber-600" />
-                    Duplicate Date Warning: Complete record exists for {entryDate} ({existingDateMatch.open_panna}-{existingDateMatch.jodi}-{existingDateMatch.close_panna})
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      Complete record exists for {entryDate} ({existingDateMatch.open_panna}-{existingDateMatch.jodi}-{existingDateMatch.close_panna})
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetCloseRow(existingDateMatch)}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded border border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-100/60 dark:hover:bg-amber-900/40"
+                      >
+                        Reset Close to Pending
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteRow(existingDateMatch)}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                      >
+                        Delete This Date
+                      </button>
+                    </div>
                   </div>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
@@ -658,6 +823,150 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
                   : 'Save Result & Update Analytics'}
           </button>
         </form>
+
+        {/* Recent Saved Results Quick Manager */}
+        {recentSavedResults.length > 0 && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Recent Saved Results ({activeGame?.name})
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Quickly load a date to edit, revert Close back to Pending Open, or delete a result.
+                </p>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs font-mono tabular-nums">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-sans border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="py-2 px-4 font-medium">Date</th>
+                    <th className="py-2 px-4 font-medium">Open</th>
+                    <th className="py-2 px-4 font-medium">Jodi</th>
+                    <th className="py-2 px-4 font-medium">Close</th>
+                    <th className="py-2 px-4 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {recentSavedResults.map((r) => {
+                    const isPending = r.result_stage === 'open_declared' || r.close_number === null;
+                    return (
+                      <tr key={r.result_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                        <td className="py-2 px-4">{r.date}</td>
+                        <td className="py-2 px-4">
+                          {r.open_panna} ({r.open_number})
+                        </td>
+                        <td className="py-2 px-4 font-bold text-amber-600 dark:text-amber-400">
+                          {isPending ? `${r.open_number}*` : r.jodi}
+                        </td>
+                        <td className="py-2 px-4">
+                          {isPending ? (
+                            <span className="font-sans text-amber-600 dark:text-amber-400">Pending</span>
+                          ) : (
+                            `${r.close_panna} (${r.close_number})`
+                          )}
+                        </td>
+                        <td className="py-2 px-4 text-right font-sans">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleEditExistingRow(r)}
+                              className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+                              title="Load into form"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            {!isPending && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmResetCloseRow(r)}
+                                className="p-1.5 rounded-md hover:bg-amber-50 dark:hover:bg-amber-950 text-amber-600 dark:text-amber-400"
+                                title="Reset Close to Pending"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteRow(r)}
+                              className="p-1.5 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-600 dark:text-rose-400"
+                              title="Delete result"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* Delete Confirmation Modal */}
+        {confirmDeleteRow && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Delete Result {confirmDeleteRow.date}?
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Record <span className="font-mono font-semibold">{confirmDeleteRow.open_panna}-{confirmDeleteRow.jodi || `${confirmDeleteRow.open_number}*`}-{confirmDeleteRow.close_panna || 'Pending'}</span> will be removed permanently and charts will update automatically.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteRow(null)}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={rowActionBusy}
+                  onClick={() => void handleConfirmDeleteRow()}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
+                >
+                  {rowActionBusy ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Reset Close Confirmation Modal */}
+        {confirmResetCloseRow && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Reset Close for {confirmResetCloseRow.date}?
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Clears Close Panna ({confirmResetCloseRow.close_panna}) and Jodi ({confirmResetCloseRow.jodi}), reverting this draw back to First-Half Open ({confirmResetCloseRow.open_panna} · Open {confirmResetCloseRow.open_number}).
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetCloseRow(null)}
+                  className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={rowActionBusy}
+                  onClick={() => void handleConfirmResetClose()}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
+                >
+                  {rowActionBusy ? 'Resetting...' : 'Confirm Reset Close'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -674,15 +983,38 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
             Active Game: {activeGame?.name} ({results.length} records) · All uncertain OCR readings require manual verification before saving.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => exportResultsToCsv(results, activeGame?.name || 'game')}
-          disabled={results.length === 0}
-          className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
-        >
-          <Download className="w-3.5 h-3.5" />
-          Export Full Chart (CSV / Excel)
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void handleRefreshData()}
+            className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+          <button
+            type="button"
+            onClick={() => exportResultsToCsv(results, activeGame?.name || 'game')}
+            disabled={results.length === 0}
+            className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export Full Chart (CSV / Excel)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowImportResetModal(true);
+              setConfirmClearArmed(false);
+              setImportResetError(null);
+            }}
+            className="px-4 py-2 text-xs font-semibold rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Chart
+          </button>
+        </div>
       </div>
 
       {/* Verified Uploaded Kalyan Panel Chart Quick Import & Train */}
@@ -990,6 +1322,82 @@ export function ResultEntryAndImportView({ mode }: { mode: 'entry' | 'import' })
           </div>
         )}
       </div>
+
+      {/* Import-Page Reset Chart Modal */}
+      {showImportResetModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Reset {activeGame?.name} Historical Data
+            </h3>
+            {activeGameId === 'kalyan' && (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex items-center justify-between gap-2">
+                <div className="text-xs">
+                  <div className="font-semibold">Restore Verified 338-Record Kalyan Seed</div>
+                  <div className="text-[11px] text-slate-500">Replaces current Kalyan chart with clean baseline.</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={rowActionBusy}
+                  onClick={() => void handleImportResetChart('restore_kalyan_seed')}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700"
+                >
+                  Restore
+                </button>
+              </div>
+            )}
+            <div className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20 p-3 space-y-2.5">
+              <div className="text-xs font-semibold text-rose-800 dark:text-rose-300">
+                Clear All Results ({results.length} records)
+              </div>
+              {confirmClearArmed && (
+                <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                  Are you sure? This permanently erases all {results.length} records for {activeGame?.name}. Click confirm below to proceed.
+                </p>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={rowActionBusy || results.length === 0}
+                  onClick={() => void handleImportResetChart('clear')}
+                  className="flex-1 py-2 px-3 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40"
+                >
+                  {rowActionBusy
+                    ? 'Clearing...'
+                    : confirmClearArmed
+                      ? `Confirm Clear All (${results.length} records)`
+                      : `Clear All ${results.length} Results`}
+                </button>
+                {confirmClearArmed && !rowActionBusy && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearArmed(false)}
+                    className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+            {importResetError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{importResetError}</p>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImportResetModal(false);
+                  setConfirmClearArmed(false);
+                  setImportResetError(null);
+                }}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

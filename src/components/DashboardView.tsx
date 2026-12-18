@@ -1,5 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, BarChart3, Calendar, Cpu, Database, Layers, TrendingUp } from 'lucide-react';
+import {
+  ArrowRight,
+  BarChart3,
+  Calendar,
+  Cpu,
+  Database,
+  Layers,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  TrendingUp,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { computeMethod1Analysis, sortResultsChronologically } from '../lib/analysisEngine';
 import { KALYAN_CHART_SEED } from '../lib/kalyanChartSeed';
@@ -18,9 +29,36 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
     customJodiMap,
     isAdmin,
     loadUploadedKalyanChart,
+    workbenchState,
+    resetWorkbenchBlank,
+    generateFreshPredictions,
   } = useApp();
   const [seedingBusy, setSeedingBusy] = useState(false);
+  const [generatingBusy, setGeneratingBusy] = useState(false);
   const [seedFeedback, setSeedFeedback] = useState<string | null>(null);
+
+  const handleResetDashboard = async () => {
+    setSeedFeedback(null);
+    await resetWorkbenchBlank(activeGameId);
+    setSeedFeedback(
+      'App workspace reset to blank across Dashboard, Homepage, Prediction Workbench & Analysis views.'
+    );
+  };
+
+  const handleGenerateDashboard = async () => {
+    setGeneratingBusy(true);
+    setSeedFeedback(null);
+    try {
+      await generateFreshPredictions({}, activeGameId);
+      setSeedFeedback(
+        `Fresh predictions generated for ${workbenchState.targetDate} and synced across Dashboard, Homepage & Workbench.`
+      );
+    } catch (err) {
+      setSeedFeedback(err instanceof Error ? err.message : 'Failed to generate predictions');
+    } finally {
+      setGeneratingBusy(false);
+    }
+  };
 
   const handleLoadKalyanChart = async () => {
     setSeedingBusy(true);
@@ -102,20 +140,38 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             </span>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={generatingBusy || loadingResults}
+            onClick={() => void handleResetDashboard()}
+            className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+          <button
+            type="button"
+            disabled={generatingBusy || loadingResults}
+            onClick={() => void handleGenerateDashboard()}
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${generatingBusy ? 'animate-spin' : ''}`} />
+            {generatingBusy ? 'Generating...' : 'Generate Prediction'}
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('prediction')}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
+            className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5"
           >
-            <TrendingUp className="w-3.5 h-3.5" />
-            Next Result Prediction
+            <TrendingUp className="w-3.5 h-3.5 text-amber-600" />
+            Workbench
           </button>
           {isAdmin && (
             <button
               type="button"
               onClick={() => onNavigate('entry')}
-              className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             >
               Add / Import Results
             </button>
@@ -153,8 +209,40 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
       )}
 
-      {/* Empty state if no results */}
-      {sorted.length === 0 ? (
+      {/* Synced Blank Reset State OR Active Dashboard */}
+      {workbenchState.isBlank ? (
+        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center space-y-4">
+          <Sparkles className="w-9 h-9 mx-auto text-amber-500" />
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Dashboard & Prediction Session Cleared (Blank)
+            </h2>
+            <p className="max-w-md mx-auto text-xs text-slate-500 dark:text-slate-400">
+              Reset is synced across Dashboard, Homepage, Prediction Workbench & Analysis views for target draw {workbenchState.targetDate}. Click Generate Prediction to calculate fresh predictions and restore live analytics.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={generatingBusy || loadingResults}
+              onClick={() => void handleGenerateDashboard()}
+              className="px-5 py-2.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 inline-flex items-center gap-2"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${generatingBusy ? 'animate-spin' : ''}`} />
+              {generatingBusy ? 'Generating...' : 'Generate Prediction'}
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate('entry')}
+                className="px-4 py-2.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Add / Import Results
+              </button>
+            )}
+          </div>
+        </div>
+      ) : sorted.length === 0 ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center">
           <Database className="w-10 h-10 mx-auto text-slate-400" />
           <h2 className="mt-3 text-lg font-semibold text-slate-900 dark:text-slate-100">

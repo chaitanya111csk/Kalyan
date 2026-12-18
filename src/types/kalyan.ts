@@ -338,6 +338,7 @@ export interface RankWiseRow {
   rank: number;
   ank: number;
   pannas: RankWisePannaItem[];
+  jodi?: string;
   score: number;
   hits: number;
   recentHits: number;
@@ -353,6 +354,23 @@ export interface AgreedAnkItem {
   jodi?: string;
 }
 
+export interface RankWiseJodiItem {
+  rank: number;
+  jodi: string;
+  family: string;
+  score: number;
+  hits: number;
+  recentHits: number;
+}
+
+export interface AgreedJodiItem {
+  jodi: string;
+  family: string;
+  statsRank: number;
+  aiRank: number;
+  combinedRankScore: number;
+}
+
 export interface HalfPredictionComparison {
   half: 'first' | 'second';
   conditionedOnOpen: number | null;
@@ -362,5 +380,34 @@ export interface HalfPredictionComparison {
   bothAgree: AgreedAnkItem[];
   statsRanks: RankWiseRow[];
   aiRanks: RankWiseRow[];
+  jodiBothAgree: AgreedJodiItem[];
+  jodiStatsRanks: RankWiseJodiItem[];
+  jodiAiRanks: RankWiseJodiItem[];
 }
 
+export interface PredictionSnapshotSummary {
+  targetDate: string;
+  lastRecordDate: string | null;
+  recordsUsed: number;
+  method: AnalysisMethodId;
+  stage: PredictionStage;
+  declaredOpenDigit: number;
+  opens: number[];
+  closes: number[];
+  jodis: string[];
+  generatedAt: string;
+}
+
+export interface WorkbenchGameState {
+  isBlank: boolean;
+  stage: PredictionStage;
+  declaredOpenDigit: number;
+  declaredOpenPanna: string;
+  period: AnalysisPeriod;
+  methodTab: AnalysisMethodId;
+  targetDate: string;
+  refreshSeed: number;
+  generatedAt: string;
+  previousPrediction?: PredictionSnapshotSummary | null;
+  showStatusDialog?: boolean;
+}

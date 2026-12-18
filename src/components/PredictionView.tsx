@@ -1,13 +1,44 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, BookmarkCheck, CheckCircle2, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BookmarkCheck,
+  CalendarClock,
+  CheckCircle2,
+  Info,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   generatePostOpenPrediction,
   generatePredictions,
   runWalkForwardBacktest,
 } from '../lib/analysisEngine';
+import { formatAppError } from '../lib/errorUtils';
 import { calculatePannaSum, isValidPannaString } from '../lib/references';
-import { AnalysisMethodId, AnalysisPeriod, PredictionStage } from '../types/kalyan';
+import { AnalysisMethodId, AnalysisPeriod } from '../types/kalyan';
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function getFullWeekdayName(isoDate?: string): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return 'Scheduled Draw';
+  const dt = new Date(`${isoDate}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return 'Scheduled Draw';
+  return DAY_NAMES[dt.getUTCDay()] || 'Scheduled Draw';
+}
+
+function sameNumberList(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((v, idx) => v === b[idx]);
+}
+
+function sameStringList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, idx) => v === b[idx]);
+}
 
 export function PredictionView() {
   const {
@@ -18,6 +49,13 @@ export function PredictionView() {
     customPannaMap,
     predictionsHistory,
     savePredictionSnapshot,
+    deletePrediction,
+    clearPredictionsHistory,
+    workbenchState,
+    updateWorkbenchState,
+    resetWorkbenchBlank,
+    generateFreshPredictions,
+    loadingResults,
     isAdmin,
   } = useApp();
 
@@ -29,26 +67,76 @@ export function PredictionView() {
     [results]
   );
 
-  const [predictionStage, setPredictionStage] = useState<PredictionStage>('main');
-  const [declaredOpenDigit, setDeclaredOpenDigit] = useState<number>(0);
-  const [declaredOpenPanna, setDeclaredOpenPanna] = useState<string>('');
-  const [autoSyncedDate, setAutoSyncedDate] = useState<string | null>(null);
-  const [methodTab, setMethodTab] = useState<AnalysisMethodId>('combined');
-  const [period, setPeriod] = useState<AnalysisPeriod>('all');
-  const [refreshSeed, setRefreshSeed] = useState(0);
-  const [targetDate, setTargetDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const predictionStage = workbenchState.stage;
+  const declaredOpenDigit = workbenchState.declaredOpenDigit;
+  const declaredOpenPanna = workbenchState.declaredOpenPanna;
+  const methodTab = workbenchState.methodTab;
+  const period = workbenchState.period;
+  const refreshSeed = workbenchState.refreshSeed;
+  const targetDate = workbenchState.targetDate;
+  const isBlank = workbenchState.isBlank;
 
-  useEffect(() => {
-    if (latestPendingOpen && autoSyncedDate !== latestPendingOpen.date) {
-      setPredictionStage('post_open');
-      setDeclaredOpenDigit(latestPendingOpen.open_number);
-      setDeclaredOpenPanna(latestPendingOpen.open_panna);
-      setTargetDate(latestPendingOpen.date);
-      setAutoSyncedDate(latestPendingOpen.date);
+  const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [deletingPredId, setDeletingPredId] = useState<string | null>(null);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const handleGeneratePredictions = async () => {
+    setRefreshing(true);
+    setSaveError(null);
+    try {
+      await generateFreshPredictions({}, activeGame?.game_id);
+      setSaveMessage(
+        `New prediction generated & synced to Homepage (${new Date().toLocaleTimeString()}).`
+      );
+    } catch (err) {
+      setSaveError(formatAppError(err, 'Failed to generate new prediction'));
+    } finally {
+      setRefreshing(false);
     }
-  }, [latestPendingOpen, autoSyncedDate]);
+  };
+
+  const handleManualResetBlank = async () => {
+    setSaveError(null);
+    await resetWorkbenchBlank(activeGame?.game_id);
+    setSaveMessage(
+      'Prediction Workbench & Homepage cleared to blank. Click "Generate Prediction" to generate new predictions.'
+    );
+  };
+
+  const handleDeletePredictionRow = async (predictionId: string) => {
+    setDeletingPredId(predictionId);
+    setSaveError(null);
+    try {
+      await deletePrediction(predictionId, activeGame?.game_id);
+      setSaveMessage('Deleted saved prediction record.');
+    } catch (err) {
+      setSaveError(formatAppError(err, 'Failed to delete prediction record'));
+    } finally {
+      setDeletingPredId(null);
+    }
+  };
+
+  const handleClearAllHistory = async () => {
+    if (!confirmClearHistory) {
+      setConfirmClearHistory(true);
+      return;
+    }
+    setClearingHistory(true);
+    setSaveError(null);
+    try {
+      const removed = await clearPredictionsHistory(activeGame?.game_id);
+      setConfirmClearHistory(false);
+      setSaveMessage(`Deleted ${removed} saved prediction record(s).`);
+    } catch (err) {
+      setSaveError(formatAppError(err, 'Failed to clear prediction history'));
+    } finally {
+      setClearingHistory(false);
+    }
+  };
 
   const m1Pred = useMemo(
     () =>
@@ -61,7 +149,8 @@ export function PredictionView() {
             analysisSettings || undefined,
             customJodiMap,
             customPannaMap,
-            declaredOpenPanna
+            declaredOpenPanna,
+            targetDate
           )
         : generatePredictions(
             results,
@@ -69,7 +158,8 @@ export function PredictionView() {
             period,
             analysisSettings || undefined,
             customJodiMap,
-            customPannaMap
+            customPannaMap,
+            targetDate
           ),
     [
       results,
@@ -80,6 +170,7 @@ export function PredictionView() {
       analysisSettings,
       customJodiMap,
       customPannaMap,
+      targetDate,
       refreshSeed,
     ]
   );
@@ -95,7 +186,8 @@ export function PredictionView() {
             analysisSettings || undefined,
             customJodiMap,
             customPannaMap,
-            declaredOpenPanna
+            declaredOpenPanna,
+            targetDate
           )
         : generatePredictions(
             results,
@@ -103,7 +195,8 @@ export function PredictionView() {
             period,
             analysisSettings || undefined,
             customJodiMap,
-            customPannaMap
+            customPannaMap,
+            targetDate
           ),
     [
       results,
@@ -114,6 +207,7 @@ export function PredictionView() {
       analysisSettings,
       customJodiMap,
       customPannaMap,
+      targetDate,
       refreshSeed,
     ]
   );
@@ -129,7 +223,8 @@ export function PredictionView() {
             analysisSettings || undefined,
             customJodiMap,
             customPannaMap,
-            declaredOpenPanna
+            declaredOpenPanna,
+            targetDate
           )
         : generatePredictions(
             results,
@@ -137,7 +232,8 @@ export function PredictionView() {
             period,
             analysisSettings || undefined,
             customJodiMap,
-            customPannaMap
+            customPannaMap,
+            targetDate
           ),
     [
       results,
@@ -148,12 +244,114 @@ export function PredictionView() {
       analysisSettings,
       customJodiMap,
       customPannaMap,
+      targetDate,
       refreshSeed,
     ]
   );
 
   const activePred =
     methodTab === 'method1' ? m1Pred : methodTab === 'method2' ? m2Pred : combinedPred;
+
+  const generationReport = useMemo(() => {
+    const prev = workbenchState.previousPrediction || null;
+    const currOpens = activePred.opens.map((o) => o.digit);
+    const currCloses = activePred.closes.map((c) => c.digit);
+    const currJodis = activePred.jodis.map((j) => j.jodi);
+    const weekdayLabel = getFullWeekdayName(targetDate);
+
+    if (!prev || !activePred.sufficientData) {
+      return {
+        hasPrevious: false,
+        isSameAsPrevious: false,
+        changedOpens: false,
+        changedCloses: false,
+        changedJodis: false,
+        weekdayLabel,
+        prev,
+        currOpens,
+        currCloses,
+        currJodis,
+        headline: `Fresh Prediction Calculated for ${targetDate} (${weekdayLabel})`,
+        reasons: [
+          `Newly calculated for ${targetDate} (${weekdayLabel}) at ${new Date(workbenchState.generatedAt || activePred.generatedAt).toLocaleTimeString()} using ${activePred.recordsUsed} historical records.`,
+          'No earlier prediction baseline existed in this session to compare against.',
+        ],
+      };
+    }
+
+    const sameOpens = sameNumberList(prev.opens, currOpens);
+    const sameCloses = sameNumberList(prev.closes, currCloses);
+    const sameJodis = sameStringList(prev.jodis, currJodis);
+    const isSameAsPrevious = sameOpens && sameCloses && sameJodis;
+    const prevWeekday = getFullWeekdayName(prev.targetDate);
+    const reasons: string[] = [];
+
+    if (isSameAsPrevious) {
+      reasons.push(
+        `Confirmed New Calculation (Run #${refreshSeed}): The prediction model ran fresh for ${targetDate} (${weekdayLabel}) — it is NOT showing stale cached data.`
+      );
+      if (prev.lastRecordDate === activePred.lastRecordDate) {
+        reasons.push(
+          `Same Chart Input State: No new declared result was added after ${activePred.lastRecordDate || 'the latest record'} (${activePred.recordsUsed} total draws). Without new Open/Close results, baseline frequencies & Markov transitions remain steady.`
+        );
+      } else {
+        reasons.push(
+          `Even after updating to chart record ${activePred.lastRecordDate || 'latest'}, the leading digits & Jodis retained top ranking.`
+        );
+      }
+      if (prev.targetDate === targetDate) {
+        reasons.push(
+          `Same Target Date & Window: Both runs targeted ${targetDate} (${weekdayLabel}) on the "${period === 'all' ? 'All-Time' : `Last ${period}`}" window.`
+        );
+      } else {
+        reasons.push(
+          `New Draw Date (${prev.targetDate} ${prevWeekday} → ${targetDate} ${weekdayLabel}) Converged on Same Top Picks: Even with ${weekdayLabel}'s weekday probabilities applied, dominant multi-lag Markov & Bayesian Jodis (${currJodis.slice(0, 4).join(', ')}) kept the #1 ranking.`
+        );
+      }
+      reasons.push(
+        'Why a Fresh Guess Can Match Previous Day Picks: Mathematical prediction models are deterministic. When the same top digits/Jodis dominate statistically, a newly computed day guess can match previous numbers. Try switching History Window (Last 15 / 30 / 60), Target Date, or Stage to test sensitivity.'
+      );
+    } else {
+      reasons.push(
+        `Fresh Updated Prediction (Run #${refreshSeed}) for ${targetDate} (${weekdayLabel}): Output values updated compared to the previous baseline (${prev.targetDate}).`
+      );
+      if (prev.lastRecordDate !== activePred.lastRecordDate || prev.recordsUsed !== activePred.recordsUsed) {
+        reasons.push(
+          `New Chart History Applied: Analyzed records changed (${prev.lastRecordDate || 'none'} / ${prev.recordsUsed} → ${activePred.lastRecordDate || 'none'} / ${activePred.recordsUsed}).`
+        );
+      }
+      if (prev.targetDate !== targetDate) {
+        reasons.push(
+          `Target Draw Shifted: ${prev.targetDate} (${prevWeekday}) → ${targetDate} (${weekdayLabel}) updated weekday conditioning weights.`
+        );
+      }
+      if (prev.stage !== predictionStage || prev.method !== activePred.method) {
+        reasons.push(
+          `Stage / Method Updated: ${prev.method.toUpperCase()} (${prev.stage}) → ${activePred.method.toUpperCase()} (${predictionStage}).`
+        );
+      }
+      if (!sameOpens) reasons.push(`Open digits updated: [${prev.opens.join(', ')}] → [${currOpens.join(', ')}]`);
+      if (!sameCloses) reasons.push(`Close digits updated: [${prev.closes.join(', ')}] → [${currCloses.join(', ')}]`);
+      if (!sameJodis) reasons.push(`Top Jodi list re-ranked (${currJodis.slice(0, 4).join(', ')}...)`);
+    }
+
+    return {
+      hasPrevious: true,
+      isSameAsPrevious,
+      changedOpens: !sameOpens,
+      changedCloses: !sameCloses,
+      changedJodis: !sameJodis,
+      weekdayLabel,
+      prev,
+      currOpens,
+      currCloses,
+      currJodis,
+      headline: isSameAsPrevious
+        ? `New Calculation for ${targetDate} (${weekdayLabel}) · Same Numbers as Previous Prediction`
+        : `New Updated Prediction Generated for ${targetDate} (${weekdayLabel})`,
+      reasons,
+    };
+  }, [activePred, workbenchState.previousPrediction, workbenchState.generatedAt, targetDate, refreshSeed, period, predictionStage]);
 
   const backtest = useMemo(
     () => runWalkForwardBacktest(results, 15, analysisSettings || undefined, customJodiMap),
@@ -195,13 +393,14 @@ export function PredictionView() {
     if (!activePred.sufficientData) return;
     setSaving(true);
     setSaveMessage(null);
+    setSaveError(null);
     try {
       await savePredictionSnapshot(targetDate, activePred);
       setSaveMessage(
         `Saved ${activePred.method.toUpperCase()} prediction snapshot for ${targetDate}. It will auto-evaluate when that result is added.`
       );
     } catch (err) {
-      setSaveMessage(err instanceof Error ? err.message : 'Failed to save prediction');
+      setSaveError(formatAppError(err, 'Failed to save prediction'));
     } finally {
       setSaving(false);
     }
@@ -221,13 +420,18 @@ export function PredictionView() {
             <span>Last Record: {activePred.lastRecordDate || 'None'}</span>
             <span aria-hidden="true">·</span>
             <span>Records Analyzed: {activePred.recordsUsed}</span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+              <CalendarClock className="w-3.5 h-3.5" />
+              Next Draw: {targetDate} (Auto-reset active)
+            </span>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={period}
-            onChange={(e) => setPeriod(e.target.value as AnalysisPeriod)}
+            onChange={(e) => updateWorkbenchState({ period: e.target.value as AnalysisPeriod })}
             className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
           >
             <option value="all">All-Time History</option>
@@ -238,11 +442,21 @@ export function PredictionView() {
           </select>
           <button
             type="button"
-            onClick={() => setRefreshSeed((s) => s + 1)}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            disabled={refreshing || loadingResults}
+            onClick={() => void handleManualResetBlank()}
+            className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Generate / Refresh
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+          <button
+            type="button"
+            disabled={refreshing || loadingResults}
+            onClick={() => void handleGeneratePredictions()}
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing || loadingResults ? 'animate-spin' : ''}`} />
+            {refreshing || loadingResults ? 'Generating...' : 'Generate Prediction'}
           </button>
         </div>
       </div>
@@ -261,7 +475,7 @@ export function PredictionView() {
           <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 w-fit max-w-full overflow-x-auto">
             <button
               type="button"
-              onClick={() => setPredictionStage('main')}
+              onClick={() => updateWorkbenchState({ stage: 'main' })}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors ${
                 predictionStage === 'main'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
@@ -272,7 +486,7 @@ export function PredictionView() {
             </button>
             <button
               type="button"
-              onClick={() => setPredictionStage('post_open')}
+              onClick={() => updateWorkbenchState({ stage: 'post_open' })}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors ${
                 predictionStage === 'post_open'
                   ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-400 shadow-sm'
@@ -283,19 +497,27 @@ export function PredictionView() {
             </button>
           </div>
 
-          {latestPendingOpen && (
+          {latestPendingOpen ? (
             <button
               type="button"
-              onClick={() => {
-                setPredictionStage('post_open');
-                setDeclaredOpenDigit(latestPendingOpen.open_number);
-                setDeclaredOpenPanna(latestPendingOpen.open_panna);
-                setTargetDate(latestPendingOpen.date);
-              }}
+              onClick={() =>
+                updateWorkbenchState({
+                  isBlank: false,
+                  stage: 'post_open',
+                  declaredOpenDigit: latestPendingOpen.open_number,
+                  declaredOpenPanna: latestPendingOpen.open_panna,
+                  targetDate: latestPendingOpen.date,
+                })
+              }
               className="text-xs px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 font-medium text-left"
             >
               Live First Half ({latestPendingOpen.date}): Open {latestPendingOpen.open_panna} ({latestPendingOpen.open_number})
             </button>
+          ) : (
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              {isBlank ? 'Cleared for next draw' : 'Previous draw complete'} · Target Date:{' '}
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{targetDate}</span>
+            </div>
           )}
         </div>
 
@@ -310,10 +532,12 @@ export function PredictionView() {
                   <button
                     key={d}
                     type="button"
-                    onClick={() => {
-                      setDeclaredOpenDigit(d);
-                      setDeclaredOpenPanna('');
-                    }}
+                    onClick={() =>
+                      updateWorkbenchState({
+                        declaredOpenDigit: d,
+                        declaredOpenPanna: '',
+                      })
+                    }
                     className={`w-8 h-8 rounded-md font-mono text-sm font-bold transition-colors ${
                       declaredOpenDigit === d
                         ? 'bg-amber-600 text-white'
@@ -337,9 +561,13 @@ export function PredictionView() {
                 value={declaredOpenPanna}
                 onChange={(e) => {
                   const val = e.target.value.replace(/\D/g, '').slice(0, 3);
-                  setDeclaredOpenPanna(val);
                   if (isValidPannaString(val)) {
-                    setDeclaredOpenDigit(calculatePannaSum(val).digit);
+                    updateWorkbenchState({
+                      declaredOpenPanna: val,
+                      declaredOpenDigit: calculatePannaSum(val).digit,
+                    });
+                  } else {
+                    updateWorkbenchState({ declaredOpenPanna: val });
                   }
                 }}
                 placeholder="e.g. 128"
@@ -363,7 +591,7 @@ export function PredictionView() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setMethodTab(tab.id)}
+              onClick={() => updateWorkbenchState({ methodTab: tab.id })}
               className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 methodTab === tab.id
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
@@ -380,13 +608,13 @@ export function PredictionView() {
             <input
               type="date"
               value={targetDate}
-              onChange={(e) => setTargetDate(e.target.value)}
+              onChange={(e) => updateWorkbenchState({ targetDate: e.target.value })}
               aria-label="Target prediction date"
               className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
             />
             <button
               type="button"
-              disabled={!activePred.sufficientData || saving}
+              disabled={isBlank || !activePred.sufficientData || saving}
               onClick={handleSaveSnapshot}
               className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
@@ -408,49 +636,111 @@ export function PredictionView() {
         </div>
       )}
 
-      {/* Run Metadata Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <div className="text-slate-500 dark:text-slate-400">Generated At</div>
-          <div className="mt-0.5 font-mono tabular-nums font-medium">
-            {new Date(activePred.generatedAt).toLocaleString()}
-          </div>
+      {saveError && (
+        <div className="rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-4 py-2.5 text-xs text-rose-800 dark:text-rose-200">
+          {saveError}
         </div>
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <div className="text-slate-500 dark:text-slate-400">Method Used</div>
-          <div className="mt-0.5 font-medium capitalize">{activePred.method}</div>
-        </div>
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <div className="text-slate-500 dark:text-slate-400">Backtested Jodi Top-8</div>
-          <div className="mt-0.5 font-mono tabular-nums font-medium">
-            {backtest.insufficient
-              ? 'Insufficient history'
-              : methodTab === 'method1'
-                ? `${backtest.method1.jodiTop8Accuracy}% (Rand 8%)`
-                : `${backtest.method2.jodiTop8Accuracy}% (Rand 8%)`}
-          </div>
-        </div>
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <div className="text-slate-500 dark:text-slate-400">Evaluated Snapshot Hit Rate</div>
-          <div className="mt-0.5 font-mono tabular-nums font-medium">
-            {trackingStats ? `${trackingStats.top8Pct}% across ${trackingStats.total} saved` : 'No evaluated runs yet'}
-          </div>
-        </div>
-      </div>
+      )}
 
-      {/* Insufficient Data Guard */}
-      {!activePred.sufficientData ? (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center">
-          <AlertTriangle className="w-9 h-9 mx-auto text-amber-500" />
-          <h2 className="mt-3 text-base font-semibold text-slate-900 dark:text-slate-100">
-            Insufficient Data for {methodTab.toUpperCase()}
-          </h2>
-          <p className="mt-1.5 max-w-lg mx-auto text-xs text-slate-600 dark:text-slate-400">
-            {activePred.insufficientReason}
-          </p>
+      {/* Blank Reset State OR Active Predictions */}
+      {isBlank ? (
+        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center space-y-4">
+          <Sparkles className="w-9 h-9 mx-auto text-amber-500" />
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Prediction Workbench Cleared (Blank)
+            </h2>
+            <p className="max-w-md mx-auto text-xs text-slate-500 dark:text-slate-400">
+              Previous predictions have been cleared across the app for {targetDate}. Click Generate Prediction below to compute fresh Open, Close & Jodi predictions and mirror them to Homepage & Dashboard.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={refreshing || loadingResults}
+            onClick={() => void handleGeneratePredictions()}
+            className="px-5 py-2.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 inline-flex items-center gap-2"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing || loadingResults ? 'animate-spin' : ''}`} />
+            {refreshing || loadingResults ? 'Generating...' : 'Generate Prediction'}
+          </button>
         </div>
       ) : (
         <>
+          {/* Prediction Generation Status Strip (New vs Same as Previous + Dialog Trigger) */}
+          {activePred.sufficientData && (
+            <div
+              className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs ${
+                generationReport.isSameAsPrevious
+                  ? 'border-sky-200 dark:border-sky-900/70 bg-sky-50/70 dark:bg-sky-950/30 text-sky-950 dark:text-sky-100'
+                  : 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-950 dark:text-emerald-100'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold">
+                    {generationReport.headline}
+                  </div>
+                  <div className="text-[11px] opacity-90">
+                    {generationReport.isSameAsPrevious
+                      ? `New calculation executed for ${targetDate} (same picks because historical chart data & leading signals stayed steady).`
+                      : generationReport.reasons[0]}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => updateWorkbenchState({ showStatusDialog: true }, activeGame?.game_id)}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-current/25 bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-900 whitespace-nowrap shrink-0"
+              >
+                View Status & Why
+              </button>
+            </div>
+          )}
+
+          {/* Run Metadata Strip */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-slate-500 dark:text-slate-400">Generated At</div>
+              <div className="mt-0.5 font-mono tabular-nums font-medium">
+                {new Date(workbenchState.generatedAt || activePred.generatedAt).toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-slate-500 dark:text-slate-400">Method Used</div>
+              <div className="mt-0.5 font-medium capitalize">{activePred.method}</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-slate-500 dark:text-slate-400">Backtested Jodi Top-8</div>
+              <div className="mt-0.5 font-mono tabular-nums font-medium">
+                {backtest.insufficient
+                  ? 'Insufficient history'
+                  : methodTab === 'method1'
+                    ? `${backtest.method1.jodiTop8Accuracy}% (Rand 8%)`
+                    : `${backtest.method2.jodiTop8Accuracy}% (Rand 8%)`}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-slate-500 dark:text-slate-400">Evaluated Snapshot Hit Rate</div>
+              <div className="mt-0.5 font-mono tabular-nums font-medium">
+                {trackingStats ? `${trackingStats.top8Pct}% across ${trackingStats.total} saved` : 'No evaluated runs yet'}
+              </div>
+            </div>
+          </div>
+
+          {/* Insufficient Data Guard */}
+          {!activePred.sufficientData ? (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center">
+              <AlertTriangle className="w-9 h-9 mx-auto text-amber-500" />
+              <h2 className="mt-3 text-base font-semibold text-slate-900 dark:text-slate-100">
+                Insufficient Data for {methodTab.toUpperCase()}
+              </h2>
+              <p className="mt-1.5 max-w-lg mx-auto text-xs text-slate-600 dark:text-slate-400">
+                {activePred.insufficientReason}
+              </p>
+            </div>
+          ) : (
+            <>
           {/* OPEN & CLOSE PREDICTIONS (Max 2 each) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* OPEN PREDICTIONS */}
@@ -656,29 +946,63 @@ export function PredictionView() {
               </div>
             </div>
           )}
+            </>
+          )}
         </>
       )}
 
-      {/* Saved Prediction History & Evaluation Log */}
+      {/* Saved Prediction History (Compact + Delete Options) */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Saved Prediction History (Immutable Post-Result)
+              Saved Predictions ({predictionsHistory.length})
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Evaluated automatically when actual results are entered.
+              Compact snapshots only (no past detailed logs saved).
             </p>
           </div>
-          {trackingStats && (
-            <div className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
-              Top-1: {trackingStats.top1Pct}% · Top-3: {trackingStats.top3Pct}% · Top-8: {trackingStats.top8Pct}% · Open: {trackingStats.openPct}% · Close: {trackingStats.closePct}%
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {trackingStats && (
+              <div className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                Top-8: {trackingStats.top8Pct}% · Open: {trackingStats.openPct}% · Close: {trackingStats.closePct}%
+              </div>
+            )}
+            {isAdmin && predictionsHistory.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={clearingHistory}
+                  onClick={() => void handleClearAllHistory()}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg flex items-center gap-1.5 ${
+                    confirmClearHistory
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                      : 'border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30'
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {clearingHistory
+                    ? 'Deleting...'
+                    : confirmClearHistory
+                      ? `Confirm Delete All (${predictionsHistory.length})`
+                      : 'Delete All History'}
+                </button>
+                {confirmClearHistory && !clearingHistory && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(false)}
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
         {predictionsHistory.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-            No saved predictions yet for {activeGame?.name}. Click "Save to Prediction History" above to track performance forward.
+            No saved predictions for {activeGame?.name}.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -690,9 +1014,9 @@ export function PredictionView() {
                   <th className="py-2.5 px-4 font-medium">Method</th>
                   <th className="py-2.5 px-4 font-medium">Opens</th>
                   <th className="py-2.5 px-4 font-medium">Closes</th>
-                  <th className="py-2.5 px-4 font-medium">Predicted Jodis (≤8)</th>
-                  <th className="py-2.5 px-4 font-medium">Status</th>
-                  <th className="py-2.5 px-4 font-medium">Actual & Matches</th>
+                  <th className="py-2.5 px-4 font-medium">Top Jodis</th>
+                  <th className="py-2.5 px-4 font-medium">Outcome</th>
+                  {isAdmin && <th className="py-2.5 px-4 font-medium text-right">Delete</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono tabular-nums">
@@ -713,28 +1037,28 @@ export function PredictionView() {
                     <td className="py-2.5 px-4">{p.predicted_closes.map((c) => c.digit).join(', ')}</td>
                     <td className="py-2.5 px-4">{p.predicted_jodis.map((j) => j.jodi).join(', ')}</td>
                     <td className="py-2.5 px-4 font-sans">
-                      {p.status === 'evaluated' ? (
-                        <span className="text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Evaluated
-                        </span>
-                      ) : (
-                        <span className="text-amber-600 dark:text-amber-400">Pending result</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 font-sans">
                       {p.status === 'evaluated' && p.performance ? (
-                        <span>
-                          Actual <strong className="font-mono">{p.actual_jodi}</strong> ({p.actual_result_date}) ·{' '}
-                          {p.performance.exact_jodi_match
-                            ? 'Jodi Hit'
-                            : p.performance.open_match || p.performance.close_match
-                              ? `${p.performance.open_match ? 'Open Hit ' : ''}${p.performance.close_match ? 'Close Hit' : ''}`
-                              : 'No Hit'}
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          Actual <strong className="font-mono">{p.actual_jodi}</strong>
                         </span>
                       ) : (
-                        '—'
+                        <span className="text-amber-600 dark:text-amber-400">Pending</span>
                       )}
                     </td>
+                    {isAdmin && (
+                      <td className="py-2.5 px-4 text-right font-sans">
+                        <button
+                          type="button"
+                          disabled={deletingPredId === p.prediction_id}
+                          onClick={() => void handleDeletePredictionRow(p.prediction_id)}
+                          className="p-1.5 rounded-md text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-40"
+                          title="Delete saved prediction"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -742,6 +1066,105 @@ export function PredictionView() {
           </div>
         )}
       </div>
+
+      {/* Prediction Generation Status Modal Dialog */}
+      {!isBlank && activePred.sufficientData && workbenchState.showStatusDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => updateWorkbenchState({ showStatusDialog: false }, activeGame?.game_id)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Sparkles
+                  className={`w-5 h-5 shrink-0 ${
+                    generationReport.isSameAsPrevious ? 'text-sky-600' : 'text-emerald-600'
+                  }`}
+                />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Prediction Generation Status ({targetDate})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {generationReport.isSameAsPrevious
+                      ? 'New calculation matched previous day/run picks'
+                      : 'Fresh prediction calculation summary'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close status dialog"
+                onClick={() => updateWorkbenchState({ showStatusDialog: false }, activeGame?.game_id)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs max-h-[75vh] overflow-y-auto">
+              <div
+                className={`rounded-lg border p-3 font-semibold ${
+                  generationReport.isSameAsPrevious
+                    ? 'border-sky-200 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/30 text-sky-900 dark:text-sky-200'
+                    : 'border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
+                }`}
+              >
+                {generationReport.headline}
+              </div>
+
+              {generationReport.hasPrevious && generationReport.prev && (
+                <div className="grid grid-cols-2 gap-3 font-mono tabular-nums">
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1">
+                    <div className="font-sans text-[11px] font-semibold uppercase text-slate-500">
+                      Previous Baseline ({generationReport.prev.targetDate})
+                    </div>
+                    <div>Open: {generationReport.prev.opens.join(', ') || '—'}</div>
+                    <div>Close: {generationReport.prev.closes.join(', ') || '—'}</div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Jodis: {generationReport.prev.jodis.slice(0, 6).join(', ')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3 space-y-1">
+                    <div className="font-sans text-[11px] font-semibold uppercase text-amber-700 dark:text-amber-400">
+                      Current ({targetDate} · Run #{refreshSeed})
+                    </div>
+                    <div className="font-bold">Open: {generationReport.currOpens.join(', ') || '—'}</div>
+                    <div className="font-bold">Close: {generationReport.currCloses.join(', ') || '—'}</div>
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300">
+                      Jodis: {generationReport.currJodis.slice(0, 6).join(', ')}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  Why This Status Occurred:
+                </div>
+                <ul className="space-y-2 text-slate-600 dark:text-slate-300 list-disc pl-4">
+                  {generationReport.reasons.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex justify-end">
+              <button
+                type="button"
+                onClick={() => updateWorkbenchState({ showStatusDialog: false }, activeGame?.game_id)}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white"
+              >
+                Got It
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

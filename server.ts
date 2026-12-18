@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
@@ -368,10 +369,41 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+  const hmrDisabled = process.env.DISABLE_HMR === 'true';
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(
+          [
+            'export function createHotContext() {',
+            '  return { data: {}, accept() {}, dispose() {}, prune() {}, decline() {}, invalidate() {}, on() {}, off() {}, send() {} };',
+            '}',
+            'export function updateStyle(id, content) {',
+            '  let el = document.querySelector(`style[data-vite-dev-id="${id}"]`);',
+            '  if (!el) {',
+            '    el = document.createElement("style");',
+            '    el.setAttribute("data-vite-dev-id", id);',
+            '    document.head.appendChild(el);',
+            '  }',
+            '  el.textContent = content;',
+            '}',
+            'export function removeStyle(id) {',
+            '  document.querySelector(`style[data-vite-dev-id="${id}"]`)?.remove();',
+            '}',
+            'export function injectQuery(url) {',
+            '  return url;',
+            '}',
+          ].join('\n')
+        );
+      });
+    }
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: hmrDisabled
+        ? { middlewareMode: true, hmr: false, ws: false }
+        : { middlewareMode: true, ws: { server: httpServer } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -383,7 +415,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
 }

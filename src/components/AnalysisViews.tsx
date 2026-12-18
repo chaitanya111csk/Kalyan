@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Cpu, GitCompare, Scale, Sparkles } from 'lucide-react';
+import { AlertTriangle, Cpu, GitCompare, RefreshCw, RotateCcw, Scale, Sparkles } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   computeMethod1Analysis,
@@ -70,8 +70,19 @@ export function AnalysisViews({
 }: {
   mode: 'method1' | 'method2' | 'comparison';
 }) {
-  const { activeGame, results, analysisSettings, customJodiMap } = useApp();
-  const [period, setPeriod] = useState<AnalysisPeriod>('all');
+  const {
+    activeGameId,
+    activeGame,
+    results,
+    analysisSettings,
+    customJodiMap,
+    workbenchState,
+    updateWorkbenchState,
+    resetWorkbenchBlank,
+    generateFreshPredictions,
+    loadingResults,
+  } = useApp();
+  const period = workbenchState.period;
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
   const [m1Category, setM1Category] = useState<
@@ -81,6 +92,24 @@ export function AnalysisViews({
   const [aiComment, setAiComment] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [generatingBusy, setGeneratingBusy] = useState(false);
+
+  const setPeriod = (p: AnalysisPeriod) => {
+    updateWorkbenchState({ period: p }, activeGameId);
+  };
+
+  const handleResetAnalysis = async () => {
+    await resetWorkbenchBlank(activeGameId);
+  };
+
+  const handleGenerateAnalysis = async () => {
+    setGeneratingBusy(true);
+    try {
+      await generateFreshPredictions({}, activeGameId);
+    } finally {
+      setGeneratingBusy(false);
+    }
+  };
 
   const scopedResults = useMemo(
     () => filterResultsByPeriod(results, period, customStart, customEnd),
@@ -93,8 +122,14 @@ export function AnalysisViews({
   );
 
   const m2 = useMemo(
-    () => computeMethod2Analysis(scopedResults, analysisSettings || undefined, customJodiMap),
-    [scopedResults, analysisSettings, customJodiMap]
+    () =>
+      computeMethod2Analysis(
+        scopedResults,
+        analysisSettings || undefined,
+        customJodiMap,
+        workbenchState.targetDate
+      ),
+    [scopedResults, analysisSettings, customJodiMap, workbenchState.targetDate]
   );
 
   const backtest = useMemo(
@@ -137,6 +172,29 @@ export function AnalysisViews({
     }
   };
 
+  const blankPanel = (
+    <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-10 text-center space-y-4">
+      <Sparkles className="w-9 h-9 mx-auto text-amber-500" />
+      <div className="space-y-1">
+        <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+          Analysis Session Cleared (Blank)
+        </h2>
+        <p className="max-w-md mx-auto text-xs text-slate-500 dark:text-slate-400">
+          Workspace Reset is active across Dashboard, Homepage, Prediction Workbench & Method views for draw {workbenchState.targetDate}. Click Generate Prediction to calculate fresh predictions and resume analysis.
+        </p>
+      </div>
+      <button
+        type="button"
+        disabled={generatingBusy || loadingResults}
+        onClick={() => void handleGenerateAnalysis()}
+        className="px-5 py-2.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 inline-flex items-center gap-2"
+      >
+        <RefreshCw className={`w-3.5 h-3.5 ${generatingBusy ? 'animate-spin' : ''}`} />
+        {generatingBusy ? 'Generating...' : 'Generate Prediction'}
+      </button>
+    </div>
+  );
+
   const periodToolbar = (
     <div className="flex flex-wrap items-center gap-2">
       <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-x-auto">
@@ -172,6 +230,24 @@ export function AnalysisViews({
           />
         </div>
       )}
+      <button
+        type="button"
+        disabled={generatingBusy || loadingResults}
+        onClick={() => void handleResetAnalysis()}
+        className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+      >
+        <RotateCcw className="w-3.5 h-3.5" />
+        Reset
+      </button>
+      <button
+        type="button"
+        disabled={generatingBusy || loadingResults}
+        onClick={() => void handleGenerateAnalysis()}
+        className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+      >
+        <RefreshCw className={`w-3.5 h-3.5 ${generatingBusy ? 'animate-spin' : ''}`} />
+        {generatingBusy ? 'Generating...' : 'Generate Prediction'}
+      </button>
     </div>
   );
 
@@ -190,7 +266,9 @@ export function AnalysisViews({
           {periodToolbar}
         </div>
 
-        {m1.sampleSize === 0 ? (
+        {workbenchState.isBlank ? (
+          blankPanel
+        ) : m1.sampleSize === 0 ? (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500">
             No historical data available in this time window.
           </div>
@@ -399,7 +477,9 @@ export function AnalysisViews({
           {periodToolbar}
         </div>
 
-        {!m2.sufficientData ? (
+        {workbenchState.isBlank ? (
+          blankPanel
+        ) : !m2.sufficientData ? (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center">
             <AlertTriangle className="w-9 h-9 mx-auto text-amber-500" />
             <h2 className="mt-3 text-base font-semibold">Insufficient Data</h2>
@@ -538,8 +618,12 @@ export function AnalysisViews({
         {periodToolbar}
       </div>
 
-      {/* Capability Comparison Table */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+      {workbenchState.isBlank ? (
+        blankPanel
+      ) : (
+        <>
+          {/* Capability Comparison Table */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
             <tr>
@@ -696,6 +780,8 @@ export function AnalysisViews({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

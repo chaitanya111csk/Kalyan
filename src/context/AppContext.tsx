@@ -25,10 +25,12 @@ import {
   GameRecord,
   GameResultRecord,
   PredictionSet,
+  PredictionSnapshotSummary,
   ReferenceJodiEntry,
   ReferencePannaEntry,
   SavedPredictionRecord,
   UserProfileRecord,
+  WorkbenchGameState,
 } from '../types/kalyan';
 import {
   OperationType,
@@ -45,10 +47,40 @@ import {
 } from '../lib/references';
 import { buildGameResultRecord } from '../lib/csvUtils';
 import { KALYAN_CHART_SEED } from '../lib/kalyanChartSeed';
-import { evaluatePredictionAgainstResult } from '../lib/analysisEngine';
+import {
+  evaluatePredictionAgainstResult,
+  generatePostOpenPrediction,
+  generatePredictions,
+} from '../lib/analysisEngine';
+import { addDaysToIsoDate, computeWorkbenchAutoState, getLocalIsoDate } from '../lib/dateUtils';
+import { formatAppError } from '../lib/errorUtils';
 
 const BOOTSTRAP_ADMIN_EMAIL = 'chaitanya111csk@gmail.com';
 const OFFLINE_CACHE_KEY = 'kalyan_offline_cache_v1';
+const WORKBENCH_CACHE_KEY = 'kalyan_workbench_state_v1';
+
+interface StoredWorkbenchBundle {
+  states?: Record<string, WorkbenchGameState>;
+  sigs?: Record<string, string>;
+}
+
+function readWorkbenchCache(): StoredWorkbenchBundle {
+  try {
+    const raw = localStorage.getItem(WORKBENCH_CACHE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as StoredWorkbenchBundle;
+  } catch {
+    return {};
+  }
+}
+
+function writeWorkbenchCache(bundle: StoredWorkbenchBundle): void {
+  try {
+    localStorage.setItem(WORKBENCH_CACHE_KEY, JSON.stringify(bundle));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface OfflineCacheSnapshot {
   guestModeEnabled?: boolean;
@@ -123,11 +155,19 @@ interface AppContextValue {
   createOrUpdateGame: (game: Omit<GameRecord, 'created_at' | 'updated_at'>, isNew: boolean) => Promise<void>;
   saveResult: (record: GameResultRecord, isOverwrite?: boolean) => Promise<void>;
   saveBatchResults: (records: GameResultRecord[]) => Promise<number>;
-  deleteResult: (resultId: string) => Promise<void>;
+  deleteResult: (resultId: string, gameId?: string) => Promise<void>;
+  resetResultToPendingOpen: (record: GameResultRecord) => Promise<void>;
+  resetGameResults: (gameId: string, mode: 'clear' | 'restore_kalyan_seed') => Promise<number>;
   savePredictionSnapshot: (
     predictionDate: string,
     prediction: PredictionSet
   ) => Promise<SavedPredictionRecord>;
+  deletePrediction: (predictionId: string, gameId?: string) => Promise<void>;
+  clearPredictionsHistory: (gameId?: string) => Promise<number>;
+  workbenchState: WorkbenchGameState;
+  updateWorkbenchState: (patch: Partial<WorkbenchGameState>, gameId?: string) => void;
+  resetWorkbenchBlank: (gameId?: string) => Promise<void>;
+  generateFreshPredictions: (overrides?: Partial<WorkbenchGameState>, gameId?: string) => Promise<void>;
   saveReferencePanna: (panna: string, number: number, group: 'main' | 'special') => Promise<void>;
   deleteReferencePanna: (panna: string) => Promise<void>;
   saveReferenceJodi: (entry: Omit<ReferenceJodiEntry, 'updated_at'>) => Promise<void>;
@@ -193,6 +233,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [customJodisList, setCustomJodisList] = useState<ReferenceJodiEntry[]>([]);
   const [usersList, setUsersList] = useState<UserProfileRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+
+  const [workbenchByGame, setWorkbenchByGame] = useState<Record<string, WorkbenchGameState>>(
+    () => readWorkbenchCache().states || {}
+  );
+  const workbenchSyncSigRef = useRef<Record<string, string>>(readWorkbenchCache().sigs || {});
+  const [calendarDay, setCalendarDay] = useState<string>(() => getLocalIsoDate());
+
+  useEffect(() => {
+    const checkRollover = () => {
+      const today = getLocalIsoDate();
+      setCalendarDay((prev) => (prev === today ? prev : today));
+    };
+    const timer = window.setInterval(checkRollover, 30_000);
+    window.addEventListener('focus', checkRollover);
+    document.addEventListener('visibilitychange', checkRollover);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkRollover);
+      document.removeEventListener('visibilitychange', checkRollover);
+    };
+  }, []);
 
   useEffect(() => {
     testConnection().then((res) => setConnectionOk(res.ok));
@@ -495,8 +556,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in failed';
-      setAuthError(msg);
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      setAuthError(formatAppError(err, 'Sign-in failed'));
     }
   }, []);
 
@@ -508,7 +572,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (gid: string) => {
       setActiveGameIdState(gid);
       if (!resultsByGame[gid]) {
-        void refreshGameData(gid);
+        void refreshGameData(gid).catch((err) => {
+          setAuthError(formatAppError(err, `Failed to load data for ${gid}`));
+        });
       }
     },
     [refreshGameData, resultsByGame]
@@ -787,18 +853,96 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const deleteResult = useCallback(
-    async (resultId: string) => {
+    async (resultId: string, targetGameId?: string) => {
       if (!firebaseUser || !isAdmin) throw new Error('Admin privileges required');
-      const path = `games/${activeGameId}/results/${resultId}`;
+      const gid = targetGameId || activeGameId;
+      const path = `games/${gid}/results/${resultId}`;
       try {
         await deleteDoc(doc(db, path));
-        await logAudit('DELETE_RESULT', resultId, activeGameId, `Deleted result ${resultId}`);
-        await refreshGameData(activeGameId);
+        await logAudit('DELETE_RESULT', resultId, gid, `Deleted result ${resultId}`);
+        await refreshGameData(gid);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
     [activeGameId, firebaseUser, isAdmin, logAudit, refreshGameData]
+  );
+
+  const resetResultToPendingOpen = useCallback(
+    async (record: GameResultRecord) => {
+      if (!firebaseUser || !isAdmin) throw new Error('Admin privileges required');
+      const updated = buildGameResultRecord({
+        gameId: record.game_id,
+        date: record.date,
+        openPanna: record.open_panna,
+        closePanna: '',
+        resultStage: 'open_declared',
+        source: record.source,
+        createdBy: firebaseUser.uid,
+        customJodis: customJodiMap,
+        customPannas: customPannaMap,
+        existingCreatedAt: record.created_at,
+      });
+      const path = `games/${record.game_id}/results/${record.result_id}`;
+      try {
+        await setDoc(doc(db, path), {
+          ...updated,
+          created_ts: serverTimestamp(),
+          updated_ts: serverTimestamp(),
+        });
+        await logAudit(
+          'RESET_RESULT_CLOSE',
+          record.result_id,
+          record.game_id,
+          `Reset Close Panna for ${record.date} back to Pending Open (${record.open_panna})`
+        );
+        await refreshGameData(record.game_id);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [customJodiMap, customPannaMap, firebaseUser, isAdmin, logAudit, refreshGameData]
+  );
+
+  const resetGameResults = useCallback(
+    async (gameId: string, mode: 'clear' | 'restore_kalyan_seed'): Promise<number> => {
+      if (!firebaseUser || !isAdmin) throw new Error('Admin privileges required');
+      const resultsPath = `games/${gameId}/results`;
+      try {
+        const snap = await getDocs(collection(db, resultsPath));
+        for (let i = 0; i < snap.docs.length; i += 400) {
+          const chunk = snap.docs.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+
+        if (mode === 'restore_kalyan_seed' && gameId === 'kalyan') {
+          const count = await loadUploadedKalyanChart();
+          await logAudit(
+            'RESET_RESTORE_KALYAN_SEED',
+            'kalyan',
+            'kalyan',
+            `Reset Kalyan chart and restored ${count} verified records`
+          );
+          return count;
+        }
+
+        setResultsByGame((prev) => ({ ...prev, [gameId]: [] }));
+        writeOfflineCache({ resultsByGame: { [gameId]: [] } });
+        await logAudit(
+          'RESET_CLEAR_RESULTS',
+          gameId,
+          gameId,
+          `Cleared ${snap.docs.length} chart results for ${gameId}`
+        );
+        await refreshGameData(gameId);
+        return snap.docs.length;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, resultsPath);
+      }
+    },
+    [firebaseUser, isAdmin, loadUploadedKalyanChart, logAudit, refreshGameData]
   );
 
   const savePredictionSnapshot = useCallback(
@@ -807,6 +951,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Only administrators can save official prediction snapshots.');
       }
       const id = `${predictionDate}_${prediction.method}_${prediction.predictionStage || 'main'}_${Date.now()}`;
+      // Store compact prediction summary without saving bulky historical breakdown details
+      const compactJodis = prediction.jodis.slice(0, 8).map((j) => ({
+        jodi: j.jodi,
+        family: j.family,
+        historicalCount: 0,
+        recentCount: 0,
+        lastOccurrence: null,
+        recordsSinceLast: null,
+        analyticalScore: j.analyticalScore,
+        modelAgreement: j.modelAgreement,
+        uncertaintyLabel: '',
+        reasons: [],
+      }));
+      const compactOpens = prediction.opens.slice(0, 2).map((o) => ({
+        digit: o.digit,
+        relatedPannas: o.relatedPannas.slice(0, 2).map((p) => ({
+          panna: p.panna,
+          category: p.category,
+          historicalCount: 0,
+        })),
+        pannaCategoriesCount: { Single: 0, Double: 0, Triple: 0 },
+        historicalCount: 0,
+        recentCount: 0,
+        lastOccurrence: null,
+        analyticalScore: o.analyticalScore,
+        signals: [],
+        uncertaintyLabel: '',
+      }));
+      const compactCloses = prediction.closes.slice(0, 2).map((c) => ({
+        digit: c.digit,
+        relatedPannas: c.relatedPannas.slice(0, 2).map((p) => ({
+          panna: p.panna,
+          category: p.category,
+          historicalCount: 0,
+        })),
+        pannaCategoriesCount: { Single: 0, Double: 0, Triple: 0 },
+        historicalCount: 0,
+        recentCount: 0,
+        lastOccurrence: null,
+        analyticalScore: c.analyticalScore,
+        signals: [],
+        uncertaintyLabel: '',
+      }));
+
       const record: SavedPredictionRecord = {
         prediction_id: id,
         game_id: activeGameId,
@@ -816,11 +1004,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         declared_open_number: prediction.declaredOpenNumber ?? null,
         declared_open_panna: prediction.declaredOpenPanna || '',
         analysis_period: prediction.analysisPeriod,
-        last_record_date: prediction.lastRecordDate || '',
+        last_record_date: '',
         records_used: prediction.recordsUsed,
-        predicted_jodis: prediction.jodis.slice(0, 8),
-        predicted_opens: prediction.opens.slice(0, 2),
-        predicted_closes: prediction.closes.slice(0, 2),
+        predicted_jodis: compactJodis,
+        predicted_opens: compactOpens,
+        predicted_closes: compactCloses,
         status: 'pending',
         created_by: firebaseUser.uid,
         created_at: new Date().toISOString(),
@@ -831,19 +1019,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...record,
           created_ts: serverTimestamp(),
         });
-        await logAudit(
-          'SAVE_PREDICTION',
-          id,
-          activeGameId,
-          `${prediction.method} (${record.prediction_stage}) for ${predictionDate}`
-        );
         await refreshGameData(activeGameId);
         return record;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [activeGameId, firebaseUser, isAdmin, logAudit, refreshGameData]
+    [activeGameId, firebaseUser, isAdmin, refreshGameData]
+  );
+
+  const deletePrediction = useCallback(
+    async (predictionId: string, targetGameId?: string) => {
+      if (!firebaseUser || !isAdmin) {
+        throw new Error('Only administrators can delete prediction history.');
+      }
+      const gid = targetGameId || activeGameIdRef.current;
+      const path = `games/${gid}/predictions/${predictionId}`;
+      try {
+        await deleteDoc(doc(db, path));
+        setPredictionsByGame((prev) => {
+          const nextList = (prev[gid] || []).filter((p) => p.prediction_id !== predictionId);
+          writeOfflineCache({ predictionsByGame: { [gid]: nextList } });
+          return { ...prev, [gid]: nextList };
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [firebaseUser, isAdmin]
+  );
+
+  const clearPredictionsHistory = useCallback(
+    async (targetGameId?: string): Promise<number> => {
+      if (!firebaseUser || !isAdmin) {
+        throw new Error('Only administrators can clear prediction history.');
+      }
+      const gid = targetGameId || activeGameIdRef.current;
+      const predsPath = `games/${gid}/predictions`;
+      try {
+        const snap = await getDocs(collection(db, predsPath));
+        for (let i = 0; i < snap.docs.length; i += 400) {
+          const chunk = snap.docs.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+        setPredictionsByGame((prev) => ({ ...prev, [gid]: [] }));
+        writeOfflineCache({ predictionsByGame: { [gid]: [] } });
+        return snap.docs.length;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, predsPath);
+      }
+    },
+    [firebaseUser, isAdmin]
   );
 
   const saveReferencePanna = useCallback(
@@ -1011,6 +1239,245 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return results.reduce((latest, r) => (r.updated_at > latest ? r.updated_at : latest), '');
   }, [results]);
 
+  const buildSummarySnapshotForState = useCallback(
+    (
+      gid: string,
+      state: Pick<
+        WorkbenchGameState,
+        'stage' | 'declaredOpenDigit' | 'declaredOpenPanna' | 'methodTab' | 'period' | 'targetDate' | 'generatedAt'
+      >,
+      overrideResults?: GameResultRecord[]
+    ): PredictionSnapshotSummary | null => {
+      const gameResults = overrideResults || resultsByGame[gid] || [];
+      const gameSettings = settingsByGame[gid];
+      const pred =
+        state.stage === 'post_open'
+          ? generatePostOpenPrediction(
+              gameResults,
+              state.declaredOpenDigit,
+              state.methodTab,
+              state.period,
+              gameSettings,
+              customJodiMap,
+              customPannaMap,
+              state.declaredOpenPanna,
+              state.targetDate
+            )
+          : generatePredictions(
+              gameResults,
+              state.methodTab,
+              state.period,
+              gameSettings,
+              customJodiMap,
+              customPannaMap,
+              state.targetDate
+            );
+      if (!pred.sufficientData) return null;
+      return {
+        targetDate: state.targetDate,
+        lastRecordDate: pred.lastRecordDate,
+        recordsUsed: pred.recordsUsed,
+        method: pred.method,
+        stage: state.stage,
+        declaredOpenDigit: state.declaredOpenDigit,
+        opens: pred.opens.map((o) => o.digit),
+        closes: pred.closes.map((c) => c.digit),
+        jodis: pred.jodis.map((j) => j.jodi),
+        generatedAt: state.generatedAt || pred.generatedAt,
+      };
+    },
+    [customJodiMap, customPannaMap, resultsByGame, settingsByGame]
+  );
+
+  // Synchronize Workbench & Homepage reset/generation state whenever a new result arrives or local day rolls over
+  useEffect(() => {
+    if (!authReady || loadingResults) return;
+    const gid = activeGameId;
+    if (!gid) return;
+    const gameResults = resultsByGame[gid] || [];
+    const auto = computeWorkbenchAutoState(gameResults, new Date(`${calendarDay}T12:00:00`));
+    if (workbenchSyncSigRef.current[gid] !== auto.syncSignature) {
+      workbenchSyncSigRef.current[gid] = auto.syncSignature;
+      setWorkbenchByGame((prev) => {
+        const prevState = prev[gid];
+        const prevSnapshot =
+          prevState && !prevState.isBlank
+            ? buildSummarySnapshotForState(gid, prevState, gameResults)
+            : prevState?.previousPrediction || null;
+        const nextState: WorkbenchGameState = {
+          isBlank: false,
+          stage: auto.stage,
+          declaredOpenDigit: auto.declaredOpenDigit,
+          declaredOpenPanna: auto.declaredOpenPanna,
+          period: prevState?.period || 'all',
+          methodTab: prevState?.methodTab || 'combined',
+          targetDate: auto.targetDate,
+          refreshSeed: (prevState?.refreshSeed || 0) + 1,
+          generatedAt: new Date().toISOString(),
+          previousPrediction: prevSnapshot,
+          showStatusDialog: false,
+        };
+        const nextMap = { ...prev, [gid]: nextState };
+        writeWorkbenchCache({ states: nextMap, sigs: workbenchSyncSigRef.current });
+        return nextMap;
+      });
+    }
+  }, [authReady, loadingResults, activeGameId, resultsByGame, calendarDay, buildSummarySnapshotForState]);
+
+  const workbenchState: WorkbenchGameState = useMemo(() => {
+    const existing = workbenchByGame[activeGameId];
+    if (existing) return existing;
+    const auto = computeWorkbenchAutoState(results, new Date(`${calendarDay}T12:00:00`));
+    return {
+      isBlank: false,
+      stage: auto.stage,
+      declaredOpenDigit: auto.declaredOpenDigit,
+      declaredOpenPanna: auto.declaredOpenPanna,
+      period: 'all',
+      methodTab: 'combined',
+      targetDate: auto.targetDate,
+      refreshSeed: 0,
+      generatedAt: new Date().toISOString(),
+      previousPrediction: null,
+      showStatusDialog: false,
+    };
+  }, [workbenchByGame, activeGameId, results, calendarDay]);
+
+  const updateWorkbenchState = useCallback(
+    (patch: Partial<WorkbenchGameState>, targetGid?: string) => {
+      const gid = targetGid || activeGameIdRef.current;
+      const gameResults = resultsByGame[gid] || [];
+      const auto = computeWorkbenchAutoState(gameResults, new Date());
+      setWorkbenchByGame((prev) => {
+        const base: WorkbenchGameState = prev[gid] || {
+          isBlank: false,
+          stage: auto.stage,
+          declaredOpenDigit: auto.declaredOpenDigit,
+          declaredOpenPanna: auto.declaredOpenPanna,
+          period: 'all',
+          methodTab: 'combined',
+          targetDate: auto.targetDate,
+          refreshSeed: 0,
+          generatedAt: new Date().toISOString(),
+          previousPrediction: null,
+          showStatusDialog: false,
+        };
+        const nextMap = { ...prev, [gid]: { ...base, ...patch } };
+        writeWorkbenchCache({ states: nextMap, sigs: workbenchSyncSigRef.current });
+        return nextMap;
+      });
+    },
+    [resultsByGame]
+  );
+
+  const resetWorkbenchBlank = useCallback(
+    async (targetGid?: string) => {
+      const gid = targetGid || activeGameIdRef.current;
+      const today = getLocalIsoDate();
+      setCalendarDay(today);
+      const gameResults = resultsByGame[gid] || [];
+      const auto = computeWorkbenchAutoState(gameResults, new Date(`${today}T12:00:00`));
+      workbenchSyncSigRef.current[gid] = auto.syncSignature;
+
+      const latestDate =
+        gameResults.length > 0
+          ? gameResults.reduce((max, r) => (r.date > max ? r.date : max), '')
+          : '';
+      const nextDrawDate =
+        auto.stage === 'main'
+          ? auto.targetDate
+          : latestDate >= today
+            ? addDaysToIsoDate(latestDate, 1)
+            : addDaysToIsoDate(today, 1);
+
+      setWorkbenchByGame((prev) => {
+        const base = prev[gid];
+        const baselineSnapshot =
+          base && !base.isBlank
+            ? buildSummarySnapshotForState(gid, base, gameResults)
+            : base?.previousPrediction ??
+              buildSummarySnapshotForState(
+                gid,
+                {
+                  stage: auto.stage,
+                  declaredOpenDigit: auto.declaredOpenDigit,
+                  declaredOpenPanna: auto.declaredOpenPanna,
+                  methodTab: 'combined',
+                  period: 'all',
+                  targetDate: auto.targetDate,
+                  generatedAt: new Date().toISOString(),
+                },
+                gameResults
+              );
+        const nextState: WorkbenchGameState = {
+          isBlank: true,
+          stage: 'main',
+          declaredOpenDigit: 0,
+          declaredOpenPanna: '',
+          period: 'all',
+          methodTab: 'combined',
+          targetDate: nextDrawDate,
+          refreshSeed: (base?.refreshSeed || 0) + 1,
+          generatedAt: new Date().toISOString(),
+          previousPrediction: baselineSnapshot,
+          showStatusDialog: false,
+        };
+        const nextMap = { ...prev, [gid]: nextState };
+        writeWorkbenchCache({ states: nextMap, sigs: workbenchSyncSigRef.current });
+        return nextMap;
+      });
+    },
+    [buildSummarySnapshotForState, resultsByGame]
+  );
+
+  const generateFreshPredictions = useCallback(
+    async (overrides?: Partial<WorkbenchGameState>, targetGid?: string) => {
+      const gid = targetGid || activeGameIdRef.current;
+      try {
+        await refreshGameData(gid);
+      } catch {
+        // Offline or network transient: proceed using cached historical results
+      }
+      const gameResults = resultsByGame[gid] || [];
+      const auto = computeWorkbenchAutoState(gameResults, new Date());
+      workbenchSyncSigRef.current[gid] = auto.syncSignature;
+
+      setWorkbenchByGame((prev) => {
+        const base: WorkbenchGameState = prev[gid] || {
+          isBlank: false,
+          stage: auto.stage,
+          declaredOpenDigit: auto.declaredOpenDigit,
+          declaredOpenPanna: auto.declaredOpenPanna,
+          period: 'all',
+          methodTab: 'combined',
+          targetDate: auto.targetDate,
+          refreshSeed: 0,
+          generatedAt: new Date().toISOString(),
+          previousPrediction: null,
+          showStatusDialog: false,
+        };
+        const prevBaseline =
+          base.isBlank && base.previousPrediction
+            ? base.previousPrediction
+            : buildSummarySnapshotForState(gid, base, gameResults) || base.previousPrediction || null;
+
+        const nextState: WorkbenchGameState = {
+          ...base,
+          ...overrides,
+          isBlank: false,
+          refreshSeed: base.refreshSeed + 1,
+          generatedAt: new Date().toISOString(),
+          previousPrediction: prevBaseline,
+          showStatusDialog: true,
+        };
+        const nextMap = { ...prev, [gid]: nextState };
+        writeWorkbenchCache({ states: nextMap, sigs: workbenchSyncSigRef.current });
+        return nextMap;
+      });
+    },
+    [buildSummarySnapshotForState, refreshGameData, resultsByGame]
+  );
+
   const value: AppContextValue = {
     authReady,
     firebaseUser,
@@ -1047,7 +1514,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     saveResult,
     saveBatchResults,
     deleteResult,
+    resetResultToPendingOpen,
+    resetGameResults,
     savePredictionSnapshot,
+    deletePrediction,
+    clearPredictionsHistory,
+    workbenchState,
+    updateWorkbenchState,
+    resetWorkbenchBlank,
+    generateFreshPredictions,
     saveReferencePanna,
     deleteReferencePanna,
     saveReferenceJodi,

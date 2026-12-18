@@ -1,10 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Edit3, Grid, List, Search, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Grid,
+  List,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { exportResultsToCsv } from '../lib/csvUtils';
-import { GameResultRecord } from '../types/kalyan';
-import { buildGameResultRecord } from '../lib/csvUtils';
+import { buildGameResultRecord, exportResultsToCsv } from '../lib/csvUtils';
+import { formatAppError } from '../lib/errorUtils';
 import { isValidPannaString } from '../lib/references';
+import { GameResultRecord } from '../types/kalyan';
 
 type ChartViewMode = 'panel' | 'table';
 type TimeScope = 'all' | 'daily' | 'weekly' | 'monthly';
@@ -36,6 +47,10 @@ export function ChartView() {
     firebaseUser,
     saveResult,
     deleteResult,
+    resetResultToPendingOpen,
+    resetGameResults,
+    refreshGameData,
+    loadingResults,
     customJodiMap,
     customPannaMap,
   } = useApp();
@@ -50,9 +65,23 @@ export function ChartView() {
   const [editOpenPanna, setEditOpenPanna] = useState('');
   const [editClosePanna, setEditClosePanna] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deletingRow, setDeletingRow] = useState<GameResultRecord | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [resettingCloseRow, setResettingCloseRow] = useState<GameResultRecord | null>(null);
+  const [showResetChartModal, setShowResetChartModal] = useState(false);
+  const [confirmClearArmed, setConfirmClearArmed] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const latestCompleteRow = useMemo(
+    () =>
+      [...results]
+        .filter((r) => r.result_stage !== 'open_declared' && r.close_number !== null)
+        .sort((a, b) => b.date.localeCompare(a.date))[0] || null,
+    [results]
+  );
 
   const filtered = useMemo(() => {
     let list = [...results];
@@ -123,7 +152,9 @@ export function ChartView() {
     if (!editingRow || !firebaseUser) return;
     const trimmedClose = editClosePanna.trim();
     if (!isValidPannaString(editOpenPanna) || (trimmedClose !== '' && !isValidPannaString(trimmedClose))) {
-      setEditError('Open Panna must be 3 digits, and Close Panna must be either 3 digits or left blank (Open Declared).');
+      setEditError(
+        'Open Panna must be 3 digits, and Close Panna must be either 3 digits or left blank (Open Declared).'
+      );
       return;
     }
     setBusy(true);
@@ -142,22 +173,92 @@ export function ChartView() {
         existingCreatedAt: editingRow.created_at,
       });
       await saveResult(updated, true);
+      setActionMsg(
+        updated.result_stage === 'open_declared'
+          ? `Updated ${updated.date} to Open Declared (${updated.open_panna} · Open ${updated.open_number}).`
+          : `Updated result for ${updated.date}: ${updated.open_panna}-${updated.jodi}-${updated.close_panna}.`
+      );
       setEditingRow(null);
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : 'Failed to update record');
+      setEditError(formatAppError(err, 'Failed to update record'));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleConfirmDelete = async (id: string) => {
+  const handleConfirmDelete = async (row: GameResultRecord) => {
     setBusy(true);
     setDeleteError(null);
     try {
-      await deleteResult(id);
-      setDeletingId(null);
+      await deleteResult(row.result_id, row.game_id);
+      setActionMsg(`Deleted result for ${row.date}. Charts and predictions refreshed.`);
+      setDeletingRow(null);
+      setEditingRow(null);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Failed to delete record');
+      setDeleteError(formatAppError(err, 'Failed to delete record'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmResetClose = async (row: GameResultRecord) => {
+    setBusy(true);
+    setResetError(null);
+    try {
+      await resetResultToPendingOpen(row);
+      setActionMsg(
+        `Reset Close for ${row.date}. First Half Open (${row.open_panna} · ${row.open_number}) kept as Pending Close.`
+      );
+      setResettingCloseRow(null);
+      setEditingRow(null);
+      setShowResetChartModal(false);
+    } catch (err) {
+      setResetError(formatAppError(err, 'Failed to reset Close result'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefreshChart = async () => {
+    setRefreshing(true);
+    try {
+      await refreshGameData(activeGame?.game_id);
+      setActionMsg(
+        `Refreshed ${activeGame?.name || 'game'} chart records (${new Date().toLocaleTimeString()}).`
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleResetFilters = () => {
+    setScope('all');
+    setSearchQuery('');
+    setDateFrom('');
+    setDateTo('');
+    setSortOrder('desc');
+  };
+
+  const handleResetGameChart = async (mode: 'clear' | 'restore_kalyan_seed') => {
+    if (!activeGame) return;
+    if (mode === 'clear' && !confirmClearArmed) {
+      setConfirmClearArmed(true);
+      setResetError(null);
+      return;
+    }
+    setBusy(true);
+    setResetError(null);
+    try {
+      const count = await resetGameResults(activeGame.game_id, mode);
+      setActionMsg(
+        mode === 'restore_kalyan_seed'
+          ? `Restored Kalyan Chart to verified ${count}-record baseline.`
+          : `Cleared ${count} result(s) for ${activeGame.name}.`
+      );
+      setShowResetChartModal(false);
+      setConfirmClearArmed(false);
+    } catch (err) {
+      setResetError(formatAppError(err, 'Failed to reset chart data'));
     } finally {
       setBusy(false);
     }
@@ -207,6 +308,16 @@ export function ChartView() {
 
           <button
             type="button"
+            disabled={refreshing || loadingResults}
+            onClick={() => void handleRefreshChart()}
+            className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+
+          <button
+            type="button"
             onClick={() => exportResultsToCsv(filtered, activeGame?.name || 'game')}
             disabled={filtered.length === 0}
             className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
@@ -214,8 +325,39 @@ export function ChartView() {
             <Download className="w-3.5 h-3.5" />
             Export CSV
           </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowResetChartModal(true);
+                setConfirmClearArmed(false);
+                setResetError(null);
+              }}
+              className="px-3 py-2 text-xs font-semibold rounded-lg border border-rose-300 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset Chart
+            </button>
+          )}
         </div>
       </div>
+
+      {actionMsg && (
+        <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{actionMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionMsg(null)}
+            className="text-[11px] font-semibold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Filters Toolbar */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
@@ -270,6 +412,16 @@ export function ChartView() {
           >
             {sortOrder === 'desc' ? 'Newest' : 'Oldest'}
           </button>
+          {(scope !== 'all' || searchQuery.trim() !== '' || dateFrom !== '' || dateTo !== '' || sortOrder !== 'desc') && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="px-2.5 py-2 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 whitespace-nowrap shrink-0 flex items-center gap-1"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset
+            </button>
+          )}
         </div>
       </div>
 
@@ -324,21 +476,19 @@ export function ChartView() {
                         onClick={() => isAdmin && startEdit(record)}
                         title={
                           isPending
-                            ? `${record.date} · Open ${record.open_panna} (${record.open_number}) · Close Pending${isAdmin ? ' (Click to enter Close)' : ''}`
-                            : `${record.date} · ${record.jodi_family}${isAdmin ? ' (Click to edit)' : ''}`
+                            ? `${record.date} · Open ${record.open_panna} (${record.open_number}) · Close Pending${isAdmin ? ' (Click to edit / delete)' : ''}`
+                            : `${record.date} · ${record.jodi_family}${isAdmin ? ' (Click to edit / reset / delete)' : ''}`
                         }
                         className={`py-2 px-1.5 border-r last:border-r-0 border-slate-200 dark:border-slate-800 ${
                           isPending ? 'bg-amber-50/40 dark:bg-amber-950/20' : ''
                         } ${isAdmin ? 'cursor-pointer hover:bg-amber-100/40 dark:hover:bg-slate-800' : ''}`}
                       >
                         <div className="inline-flex items-center justify-center gap-1.5">
-                          {/* Open Panna vertical */}
                           <div className="flex flex-col text-[10px] leading-[1.15] text-slate-500 dark:text-slate-400">
                             <span>{record.open_panna[0]}</span>
                             <span>{record.open_panna[1]}</span>
                             <span>{record.open_panna[2]}</span>
                           </div>
-                          {/* Bold Jodi or Pending Open* */}
                           <div
                             className={`text-base font-bold px-0.5 ${
                               isPending
@@ -350,7 +500,6 @@ export function ChartView() {
                           >
                             {isPending ? `${record.open_number}*` : record.jodi}
                           </div>
-                          {/* Close Panna vertical */}
                           <div className="flex flex-col text-[10px] leading-[1.15] text-slate-500 dark:text-slate-400">
                             <span>{isPending ? '*' : record.close_panna[0]}</span>
                             <span>{isPending ? '*' : record.close_panna[1]}</span>
@@ -430,7 +579,7 @@ export function ChartView() {
                     </td>
                     {isAdmin && (
                       <td className="py-2.5 px-4 text-right font-sans">
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
                           {isPending && (
                             <button
                               type="button"
@@ -438,6 +587,19 @@ export function ChartView() {
                               className="px-2 py-1 text-[11px] font-semibold rounded bg-amber-600 hover:bg-amber-700 text-white whitespace-nowrap"
                             >
                               Enter Close
+                            </button>
+                          )}
+                          {!isPending && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResettingCloseRow(r);
+                                setResetError(null);
+                              }}
+                              className="p-1.5 rounded-md hover:bg-amber-50 dark:hover:bg-amber-950 text-amber-600 dark:text-amber-400"
+                              title="Reset Close (revert to Open Declared)"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
                             </button>
                           )}
                           <button
@@ -450,7 +612,10 @@ export function ChartView() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setDeletingId(r.result_id)}
+                            onClick={() => {
+                              setDeletingRow(r);
+                              setDeleteError(null);
+                            }}
                             className="p-1.5 rounded-md hover:bg-rose-50 dark:hover:bg-rose-950 text-rose-600 dark:text-rose-400"
                             title="Delete result"
                           >
@@ -467,7 +632,7 @@ export function ChartView() {
         </div>
       )}
 
-      {/* Admin Edit Modal */}
+      {/* Admin Edit Modal (includes Reset Close & Delete Result actions for Panel Grid access) */}
       {editingRow && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <form
@@ -504,38 +669,108 @@ export function ChartView() {
                 />
               </div>
             </div>
+
             {editError && (
               <p className="text-xs text-rose-600 dark:text-rose-400">{editError}</p>
             )}
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingRow(null)}
-                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
-              >
-                {busy ? 'Saving...' : 'Save Changes'}
-              </button>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                {editingRow.close_number !== null && editingRow.result_stage !== 'open_declared' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setResettingCloseRow(editingRow);
+                      setResetError(null);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset Close
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setDeletingRow(editingRow);
+                    setDeleteError(null);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Delete
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingRow(null)}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
+                >
+                  {busy ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {deletingId && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      {/* Reset Close Confirmation Modal */}
+      {resettingCloseRow && (
+        <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Delete Result {deletingId}?
+              Reset Close for {resettingCloseRow.date}?
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Deleting this historical record will immediately recalculate all charts, statistics, and analysis engines.
+              This clears Close Panna ({resettingCloseRow.close_panna}) and Jodi ({resettingCloseRow.jodi}), keeping First Half Open ({resettingCloseRow.open_panna} · {resettingCloseRow.open_number}) active as Pending Close.
+            </p>
+            {resetError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{resetError}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setResettingCloseRow(null);
+                  setResetError(null);
+                }}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmResetClose(resettingCloseRow)}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
+              >
+                {busy ? 'Resetting...' : 'Confirm Reset Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Result Confirmation Modal */}
+      {deletingRow && (
+        <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Delete Result {deletingRow.date}?
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Record <span className="font-mono font-semibold">{deletingRow.open_panna}-{deletingRow.jodi || `${deletingRow.open_number}*`}-{deletingRow.close_panna || 'Pending'}</span> will be removed permanently and all charts, statistics, and predictions will recalculate.
             </p>
             {deleteError && (
               <p className="text-xs text-rose-600 dark:text-rose-400">{deleteError}</p>
@@ -544,7 +779,7 @@ export function ChartView() {
               <button
                 type="button"
                 onClick={() => {
-                  setDeletingId(null);
+                  setDeletingRow(null);
                   setDeleteError(null);
                 }}
                 className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
@@ -554,10 +789,123 @@ export function ChartView() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleConfirmDelete(deletingId)}
+                onClick={() => void handleConfirmDelete(deletingRow)}
                 className="px-4 py-2 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50"
               >
                 {busy ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Chart-Level Reset Modal */}
+      {showResetChartModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Reset {activeGame?.name || 'Game'} Chart Data
+                </h3>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  Choose whether to revert the latest draw's Close, restore the verified Kalyan baseline, or wipe all results for {activeGame?.name}.
+                </p>
+              </div>
+            </div>
+
+            {latestCompleteRow && (
+              <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3 flex items-center justify-between gap-2">
+                <div className="text-xs">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Revert Latest Close ({latestCompleteRow.date})
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    {latestCompleteRow.open_panna}-{latestCompleteRow.jodi}-{latestCompleteRow.close_panna} → {latestCompleteRow.open_panna} (Pending)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleConfirmResetClose(latestCompleteRow)}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50 shrink-0"
+                >
+                  Reset Close
+                </button>
+              </div>
+            )}
+
+            {activeGame?.game_id === 'kalyan' && (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex items-center justify-between gap-2">
+                <div className="text-xs">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Restore Verified Kalyan Chart
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Replaces Kalyan chart with the verified 338-record baseline.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleResetGameChart('restore_kalyan_seed')}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+                >
+                  Restore Seed
+                </button>
+              </div>
+            )}
+
+            <div className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20 p-3 space-y-2.5">
+              <div className="text-xs font-semibold text-rose-800 dark:text-rose-300">
+                Clear All Results for {activeGame?.name} ({results.length} records)
+              </div>
+              {confirmClearArmed && (
+                <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                  Are you sure? This will permanently erase all {results.length} saved chart results for {activeGame?.name}. Click again to confirm.
+                </p>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy || results.length === 0}
+                  onClick={() => void handleResetGameChart('clear')}
+                  className="flex-1 py-2 px-3 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40"
+                >
+                  {busy
+                    ? 'Clearing...'
+                    : confirmClearArmed
+                      ? `Confirm Clear All (${results.length} records)`
+                      : `Clear All ${results.length} Results`}
+                </button>
+                {confirmClearArmed && !busy && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearArmed(false)}
+                    className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {resetError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{resetError}</p>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowResetChartModal(false);
+                  setConfirmClearArmed(false);
+                  setResetError(null);
+                }}
+                className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700"
+              >
+                Close
               </button>
             </div>
           </div>

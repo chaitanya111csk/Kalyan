@@ -299,7 +299,7 @@ service cloud.firestore {
           incoming().created_by == existing().created_by &&
           incoming().created_at == existing().created_at &&
           incoming().evaluated_ts == request.time;
-        allow delete: if false;
+        allow delete: if isAdmin() && isValidId(gameId) && isValidId(predictionId);
       }
     }
 

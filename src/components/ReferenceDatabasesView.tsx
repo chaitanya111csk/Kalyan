@@ -11,6 +11,7 @@ import {
   reverseJodi,
 } from '../lib/references';
 import { PannaCategory } from '../types/kalyan';
+import { formatAppError } from '../lib/errorUtils';
 
 export function ReferenceDatabasesView({ mode }: { mode: 'pannas' | 'jodis' }) {
   const {
@@ -74,7 +75,7 @@ export function ReferenceDatabasesView({ mode }: { mode: 'pannas' | 'jodis' }) {
       setPannaMsg(`Saved Panna ${newPanna} -> Number ${newNumber}.`);
       setNewPanna('');
     } catch (err) {
-      setPannaMsg(err instanceof Error ? err.message : 'Failed to save Panna');
+      setPannaMsg(formatAppError(err, 'Failed to save Panna'));
     }
   };
 
@@ -118,7 +119,7 @@ export function ReferenceDatabasesView({ mode }: { mode: 'pannas' | 'jodis' }) {
       });
       setJodiMsg(`Updated relationship for Jodi ${selectedJodi}.`);
     } catch (err) {
-      setJodiMsg(err instanceof Error ? err.message : 'Failed to update Jodi');
+      setJodiMsg(formatAppError(err, 'Failed to update Jodi'));
     }
   };
 
@@ -278,7 +279,15 @@ export function ReferenceDatabasesView({ mode }: { mode: 'pannas' | 'jodis' }) {
                     <td className="py-2 px-4 text-right font-sans">
                       <button
                         type="button"
-                        onClick={() => deleteReferencePanna(p.panna)}
+                        onClick={async () => {
+                          setPannaMsg(null);
+                          try {
+                            await deleteReferencePanna(p.panna);
+                            setPannaMsg(`Reset override for Panna ${p.panna} (if any existed).`);
+                          } catch (err) {
+                            setPannaMsg(err instanceof Error ? err.message : 'Failed to reset Panna override');
+                          }
+                        }}
                         className="p-1 text-slate-400 hover:text-rose-600"
                         title="Reset custom override if present"
                       >
